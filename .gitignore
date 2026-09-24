@@ -1,0 +1,11 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+dist/
+*.log
+.DS_Store
+# Generated at build time by scripts/build-workflows.ts
+src/generated/
+# Local Claude Code settings
+.claude/

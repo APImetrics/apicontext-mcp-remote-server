@@ -1,0 +1,91 @@
+arazzo: 1.0.1
+info:
+  title: APIcontext project inventory
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: project_inventory
+    summary: Inventory of monitors, workflows, schedules and agents
+    description: >
+      List every monitor, workflow and schedule in the selected project, plus
+      the agents (locations) available to it, with summarized counts. Read-only.
+      This inventory is also the source state for plan_demo_monitoring_setup.
+      Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      properties: {}
+    steps:
+      - stepId: listMonitors
+        operationId: list-monitors
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /data
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/data
+
+      - stepId: listWorkflows
+        operationId: list-workflows
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      - stepId: listSchedules
+        operationId: list-schedules
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /data
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/data
+
+      - stepId: listAgents
+        operationId: list-agents-for-project
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          agents: $response.body
+
+    outputs:
+      monitors: $steps.listMonitors.outputs.items
+      workflows: $steps.listWorkflows.outputs.items
+      schedules: $steps.listSchedules.outputs.items
+      agents: $steps.listAgents.outputs.agents
+
+    x-apicontext-transforms:
+      summary:
+        name: inventorySummary
+        args:
+          monitors: $steps.listMonitors.outputs.items
+          workflows: $steps.listWorkflows.outputs.items
+          schedules: $steps.listSchedules.outputs.items
+          agents: $steps.listAgents.outputs.agents

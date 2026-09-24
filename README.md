@@ -1,0 +1,229 @@
+# APIcontext Remote MCP Server
+
+A small **workflow execution platform** that exposes the APImetrics / APIcontext
+API to MCP clients (Claude, Cursor, …) as curated, outcome-based tools. Clients
+sign in through **Auth0 Universal Login** — no API keys. Each tool is an
+**[Arazzo](https://spec.openapis.org/arazzo/latest.html) workflow** compiled at
+build time against a pinned OpenAPI snapshot.
+
+> **Acceptance criterion:** a valid, supported `.arazzo.yaml` referencing
+> operations in the pinned OpenAPI document produces a correctly described MCP
+> tool that executes against APIcontext **without workflow-specific TypeScript**.
+
+First target: **QC** at `https://mcp-qc.apicontext.com`.
+
+## Architecture — four separated layers
+
+| Layer | Code | Knows about |
+|---|---|---|
+| OAuth + MCP-session auth | `src/index.ts`, `src/auth/` | Auth0, OAuth provider, grant props |
+| APIcontext transport | `src/api/client.ts` | Bearer token, `Apimetrics-Project-Id`, timeouts, size caps |
+| Arazzo execution | `src/arazzo/` | the manifest and an `OperationInvoker` interface — nothing else |
+| MCP registration/presentation | `src/mcp/` | MCP SDK, Durable Object session, envelope rendering |
+
+The executor never sees OAuth, MCP or Durable Objects; the transport never
+knows which workflow is running.
+
+## Build time: compile, don't interpret
+
+`npm run build:workflows` (`scripts/compile.ts`) reads
+`workflows/*.arazzo.yaml`, `sources/apimetrics.qc.openapi.json` and
+`sources/read-only-operations.json`, then:
+
+- validates document structure and rejects unsupported Arazzo features;
+- resolves each `operationId` to method, path template and parameter locations
+  (duplicated ids resolve to the sole non-deprecated operation, e.g. the
+  `/api/3/` schedule routes; anything still ambiguous fails the build);
+- validates input schemas recursively against the supported JSON Schema subset;
+- statically checks every runtime expression (declared inputs, declared step
+  outputs, no forward references, `$response`/`$statusCode` only where legal);
+- derives MCP input/output schemas and annotations;
+- emits `src/generated/manifest.json` (runtime) and `operations.json` (discovery).
+
+It **fails closed**: every problem is reported as `file › workflow › step: reason`
+and the build exits non-zero.
+
+**Read-only vs destructive.** A workflow is `readOnlyHint: true` only if every
+step is a `GET` or appears in the reviewed allowlist
+`sources/read-only-operations.json` (for POST endpoints that are really queries,
+such as `query-api-monitor-performance`). Everything else is `destructiveHint: true`.
+
+## Runtime: bounded, observable, fail closed
+
+- **Limits** (`src/arazzo/limits.ts`): per-step timeout 20 s, workflow timeout
+  60 s, max 25 executed steps, max 100 requests (retries and pages included),
+  max 10 retries per step / 20 total, 2 MB response cap. Workflows may tighten or loosen them via `x-apicontext-limits` up to
+  hard ceilings.
+- **Rejects:** invalid inputs, unresolved expressions, unaccepted status codes
+  (default acceptance is 2xx), exhausted retries, and exceeded limits.
+- **Observability:** every run has an `executionId`; one structured JSON log
+  line is written per step (workflow, step, operationId, status, duration,
+  attempt). Headers, tokens and bodies are never logged.
+- **Sanitized errors:** upstream bodies returned for debugging are redacted
+  (`token|secret|password|authorization|cookie|api-key` keys) and truncated to
+  512 characters.
+- **Explicit project:** project-scoped workflows (the default) return
+  `PROJECT_NOT_SELECTED` until `select_project` has been called. The server
+  never picks a project implicitly.
+- Transport retries apply only to `GET` gateway errors, so mutations are never
+  repeated behind the workflow's back.
+
+## Result envelope
+
+Every workflow tool returns this as `structuredContent` (also its `outputSchema`):
+
+```jsonc
+{
+  "status": "ok | partial | error",
+  "data": { /* workflow outputs + transform results */ },
+  "summary": "…",
+  "warnings": [{ "code", "message", "stepId?" }],
+  "quality": { "completeness", "stepsSucceeded", "stepsAttempted", "retries" },
+  "lineage": { "projectId", "workflowId", "workflowVersion", "specVersion",
+               "executedAt", "executionId", "operations": [...], "sourceIds": {...} },
+  "execution": { "durationMs", "stepsExecuted", "timedOut" },
+  "artifacts": [],
+  "error": { "code", "message", "stepId?", "operationId?", "httpStatus?", "detail?" } // only on error
+}
+```
+
+`partial` means a step failed but its `onFailure` action (`end` or `goto`)
+handled the failure. Error codes: `PROJECT_NOT_SELECTED`, `INVALID_INPUT`,
+`UNRESOLVED_EXPRESSION`, `STEP_FAILED`, `RETRY_LIMIT`, `STEP_LIMIT`, `TIMEOUT`,
+`RESPONSE_TOO_LARGE`, `TRANSFORM_FAILED`, `PAGINATION_FAILED`, `REQUEST_LIMIT`,
+`UPSTREAM_ERROR`, `INTERNAL_ERROR`.
+
+## Tool surface
+
+- **Core:** `whoami`, `list_projects`, `select_project` (checks the id against
+  the user's projects).
+- **Workflow tools** (one per manifest entry; all read-only, all project-scoped):
+  | Tool | What it returns |
+  |---|---|
+  | `project_inventory` | paginated monitors, workflows, schedules, agents + `summary` counts |
+  | `plan_demo_monitoring_setup` | `configurationPlan` — an action manifest (see below). **A plan, not configuration.** |
+  | `api_performance_overview` | API performance rows by monitor × location for a UTC window |
+  | `browser_performance_overview` | browser vitals/timing/page-weight rows by monitor × location |
+  | `regional_performance_evidence` | baseline-relative per-location deltas + quality flags (descriptive only) |
+  | `monitor_health` | one API monitor's record + normalized performance for a window |
+- **Discovery:** `search_operations` and `describe_operation`. These are
+  read-only lookups over the OpenAPI index, meant for spotting missing
+  workflows. There is intentionally **no** generic `call_operation` tool.
+
+## Writing a workflow
+
+Supported Arazzo subset:
+
+- one OpenAPI `sourceDescription`;
+- steps by `operationId`;
+- path, query and header parameters, plus JSON `requestBody.payload`;
+- `simple` success criteria (`$expr <op> literal`; list several criteria instead of `&&`);
+- `onSuccess` with `end`/`goto` and `onFailure` with `end`/`goto`/`retry`;
+- step outputs and workflow outputs.
+
+Expressions: `$inputs` (whole input object), `$inputs.x`,
+`$steps.id.outputs.y`, `$statusCode`, `$response.body#/ptr`, and `{$…}`
+templates. A body field or query/header parameter bound to exactly
+`$inputs.x` is omitted when `x` is optional and absent; every other
+unresolved expression fails the run.
+
+Input schemas may use nested `object`/`array`/`string`/`number`/`integer`/
+`boolean` with `enum`, `pattern`, `format`, length and numeric bounds,
+`minItems`/`maxItems`/`uniqueItems`, `default` and
+`additionalProperties: false`. The MCP tool publishes the same constraints;
+the executor re-validates against the original schema.
+
+Not supported (rejected at build time): multiple sources, `operationPath`,
+`workflowId` steps and actions, `components`/`$ref`, regex/jsonpath/xpath
+criteria, workflow-level `parameters`/`dependsOn`, and Arazzo 1.1 async.
+
+APIcontext extensions (anything else starting with `x-` is rejected):
+
+| Key | Purpose |
+|---|---|
+| `x-apicontext-transforms` | `{key: {name, args}}` — allowlisted transforms (`src/arazzo/transforms/registry.ts`): `count`, `inventorySummary`, `normalizePerformanceGroups`, `buildRegionalEvidence`, `planMonitoringConfiguration`. No code in YAML. |
+| `x-apicontext-pagination` (step) | `{itemsPointer, nextCursorPointer, morePointer?, cursorParameter, maxPages, maxItems}` — GET only; pages are merged so step outputs see every item; repeated cursors, malformed or failed pages, and exceeded caps fail the run. |
+| `x-apicontext-lineage` | `{name: expr}` → `lineage.sourceIds` |
+| `x-apicontext-summary` | `{$…}` template for `summary` |
+| `x-apicontext-limits` | override limits within the ceilings |
+| `x-apicontext-project-scoped` | `false` for workflows that need no project |
+
+Workflow: add `workflows/<name>.arazzo.yaml`, run `npm run build:workflows`,
+run `npm test`, then deploy. No TypeScript changes are needed.
+
+## Configuration plan contract (`plan_demo_monitoring_setup`)
+
+Input: `brand`, `markets[]{key, name, region, journeys[]{key, label, url}}`,
+optional `frequencies` (HTTP 300 s, browser 1800 s, workflow 1800 s),
+`workflow{enabled, stopOnFailure}`, `consistency{enabled, frequencySeconds,
+locationIds, workflowMarketKeys}`. URLs must already be verified `https://`
+URLs; no credentials are accepted (unknown fields are rejected).
+
+For each journey the plan pairs an HTTP monitor (`create-call`, tags
+`standard_headers, timeout:60, full_dns`, header `X-APIContext-Agent: true`)
+with a browser monitor on the same URL (tags `standard_headers, timeout:60,
+browser_agent, noredirect`). Per market: one ordered HTTP-only workflow and
+regional HTTP / browser / workflow schedules. Optionally one fixed-location
+consistency schedule over selected market workflows.
+
+`data.configurationPlan`: `planVersion`, `planHash`, `status`
+(`ready | needs_review | blocked`), `summary`, `projectId`,
+`estimatedExecutionsPerDay`, `desiredState`, `inventoryFingerprint`,
+`actions[]`, `conflicts[]`, `warnings[]`, `rollbackInventory[]`.
+
+- Each action: `actionId` (`<disposition>_<type>_<logicalKey>`), `phase`
+  (1 monitors → 2 workflows → 3 regional schedules → 4 consistency → 5
+  read-back), `disposition` (`create | update | reuse | conflict | blocked`,
+  plus `verify` for phase-5 read-backs), `resourceType`, `logicalKey`,
+  `operationId`, `dependsOn`, `pathParameters`, `requestBody`, `before`,
+  `verification`, `rollback`, `reason`.
+- Dependencies on new resources are `{"$actionRef": "<actionId>", "pointer": "/id"}`
+  (`/meta/id` for schedules); existing resources are referenced by id.
+- **Reuse** only on an exact match (type, normalized URL, method, name,
+  required tags and header, project). A unique same-name resource with drift
+  becomes an **update** (with `before` and a restore rollback). Multiple
+  same-name or same-URL candidates become a **conflict**. Nothing is ever
+  deleted; rollback metadata names the delete/restore operation only.
+- Unsupported regions (no matching API/browser agents) and invalid
+  consistency locations are conflicts; there are no automatic fallbacks.
+- `planHash` = SHA-256 of canonical desired state + project + inventory
+  fingerprint (no timestamps). `blocked` = unsafe to apply; `needs_review` =
+  updates or warnings; `ready` = create/reuse only.
+
+The planner reads inventory only. Operators apply the manifest externally; a
+future `apply_monitoring_plan` tool will consume the same contract.
+
+## Develop & deploy
+
+```bash
+npm install
+npm run build:workflows && npm run typecheck && npm test
+
+# Local server (needs .dev.vars with AUTH0_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY,
+# MCP_SERVER_HOST=http://localhost:8787; the Auth0 app allows localhost:8787/callback)
+npm run dev
+
+# Deploy to QC (needs `wrangler login` or CLOUDFLARE_API_TOKEN)
+npm run deploy
+npx wrangler secret put AUTH0_CLIENT_SECRET
+npx wrangler secret put COOKIE_ENCRYPTION_KEY    # openssl rand -hex 32
+
+claude mcp add --transport http apicontext-qc https://mcp-qc.apicontext.com/mcp
+```
+
+`npm run pull:spec` refreshes the pinned OpenAPI snapshot. Rebuild afterwards:
+the compiler re-validates every workflow against the new spec.
+
+## Deliberately out of scope for v1
+
+- applying configuration plans or any mutation via MCP (`apply_monitoring_plan`, `run_monitor`, polling);
+- natural-language query planning;
+- a general analytics engine;
+- deck generation;
+- persistent datasets;
+- arbitrary code from YAML;
+- the full Arazzo spec;
+- exposing every operation as a tool;
+- the prod host;
+- API-key/service-account auth;
+- rate limiting.

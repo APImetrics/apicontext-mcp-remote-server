@@ -1,0 +1,201 @@
+arazzo: 1.0.1
+info:
+  title: APIcontext performance evidence
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: api_performance_overview
+    summary: API performance by monitor and location
+    description: >
+      Aggregate API monitor performance in the selected project for a UTC
+      window, grouped by monitor and location: total, DNS, connect, TLS, TTFB
+      and response times (mean, p50, p90, p95, p99), sample counts and
+      availability. Optionally restrict to location ids. Read-only.
+      Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      properties:
+        from: { type: string, format: date-time, description: "Window start, UTC ISO 8601 (inclusive), e.g. 2026-09-23T00:00:00Z." }
+        to: { type: string, format: date-time, description: "Window end, UTC ISO 8601 (exclusive)." }
+        locationIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          description: Optional agent location ids to restrict to (see project_inventory).
+          items: { type: string, minLength: 1 }
+    steps:
+      - stepId: queryPerformance
+        operationId: query-api-performance
+        requestBody:
+          contentType: application/json
+          payload:
+            from: $inputs.from
+            to: $inputs.to
+            metrics: [total, dns, connect, tls, ttfb, response]
+            group_by: [monitor, location]
+            locations: $inputs.locationIds
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          results: $response.body#/results
+          window: $response.body#/meta
+    outputs:
+      window: $steps.queryPerformance.outputs.window
+    x-apicontext-transforms:
+      rows:
+        name: normalizePerformanceGroups
+        args:
+          results: $steps.queryPerformance.outputs.results
+          kind: api
+      groupCount:
+        name: count
+        args:
+          items: $steps.queryPerformance.outputs.results
+    x-apicontext-lineage:
+      windowFrom: $inputs.from
+      windowTo: $inputs.to
+
+  - workflowId: browser_performance_overview
+    summary: Browser performance by monitor and location
+    description: >
+      Aggregate browser monitor performance in the selected project for a UTC
+      window, grouped by monitor and location: Core Web Vitals (LCP, FCP, CLS,
+      FID), navigation timing (TTFB, DNS, TCP, TLS, request, response, DOM
+      processing, DOMContentLoaded, load), resource count and page weight,
+      with sample counts and availability. Optionally restrict to location ids.
+      Read-only. Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      properties:
+        from: { type: string, format: date-time, description: "Window start, UTC ISO 8601 (inclusive)." }
+        to: { type: string, format: date-time, description: "Window end, UTC ISO 8601 (exclusive)." }
+        locationIds:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          description: Optional agent location ids to restrict to (see project_inventory).
+          items: { type: string, minLength: 1 }
+    steps:
+      - stepId: queryPerformance
+        operationId: query-browser-performance
+        requestBody:
+          contentType: application/json
+          payload:
+            from: $inputs.from
+            to: $inputs.to
+            metrics: [lcp, fcp, cls, fid, ttfb, total, dns, tcp, tls, request, response, dom_processing, dom_content_loaded, load_event_end, resources_count, page_weight]
+            group_by: [monitor, location]
+            locations: $inputs.locationIds
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          results: $response.body#/results
+          window: $response.body#/meta
+    outputs:
+      window: $steps.queryPerformance.outputs.window
+    x-apicontext-transforms:
+      rows:
+        name: normalizePerformanceGroups
+        args:
+          results: $steps.queryPerformance.outputs.results
+          kind: browser
+      groupCount:
+        name: count
+        args:
+          items: $steps.queryPerformance.outputs.results
+    x-apicontext-lineage:
+      windowFrom: $inputs.from
+      windowTo: $inputs.to
+
+  - workflowId: regional_performance_evidence
+    summary: Regional performance compared with a baseline location
+    description: >
+      Compare API and browser performance across two or more agent locations
+      for a UTC window, relative to a baseline location in the same set:
+      per-metric values, deltas and percentage deltas at the chosen measure,
+      availability deltas, sample counts and quality flags (low sample, no
+      data, missing metric, zero baseline). Descriptive only — no statistical
+      significance is claimed. Read-only. Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [from, to, locationIds, baselineLocationId]
+      properties:
+        from: { type: string, format: date-time, description: "Window start, UTC ISO 8601 (inclusive)." }
+        to: { type: string, format: date-time, description: "Window end, UTC ISO 8601 (exclusive)." }
+        locationIds:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          description: Agent location ids to compare (see project_inventory), including the baseline.
+          items: { type: string, minLength: 1 }
+        baselineLocationId:
+          type: string
+          minLength: 1
+          description: The location every other location is compared against; must be one of locationIds.
+        measure:
+          type: string
+          enum: [mean, p50, p90, p95, p99]
+          default: p50
+          description: Statistic used for comparison.
+        minSamples:
+          type: integer
+          minimum: 1
+          maximum: 100000
+          default: 30
+          description: Locations with fewer samples are flagged LOW_SAMPLE.
+    steps:
+      - stepId: queryApi
+        operationId: query-api-performance
+        requestBody:
+          contentType: application/json
+          payload:
+            from: $inputs.from
+            to: $inputs.to
+            metrics: [total, dns, connect, tls, ttfb, response]
+            group_by: [location]
+            locations: $inputs.locationIds
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          results: $response.body#/results
+      - stepId: queryBrowser
+        operationId: query-browser-performance
+        requestBody:
+          contentType: application/json
+          payload:
+            from: $inputs.from
+            to: $inputs.to
+            metrics: [lcp, fcp, cls, ttfb, total, resources_count, page_weight]
+            group_by: [location]
+            locations: $inputs.locationIds
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          results: $response.body#/results
+    x-apicontext-transforms:
+      evidence:
+        name: buildRegionalEvidence
+        args:
+          apiResults: $steps.queryApi.outputs.results
+          browserResults: $steps.queryBrowser.outputs.results
+          baselineLocationId: $inputs.baselineLocationId
+          locationIds: $inputs.locationIds
+          measure: $inputs.measure
+          minSamples: $inputs.minSamples
+    x-apicontext-lineage:
+      baselineLocationId: $inputs.baselineLocationId
+      windowFrom: $inputs.from
+      windowTo: $inputs.to
+    x-apicontext-summary: "Regional comparison against {$inputs.baselineLocationId} ({$inputs.measure}) from {$inputs.from} to {$inputs.to}. Descriptive only; no significance claimed."

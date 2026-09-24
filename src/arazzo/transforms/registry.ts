@@ -1,0 +1,64 @@
+/**
+ * Allowlisted, deterministic transforms that workflows may reference through
+ * `x-apicontext-transforms`. Transforms are plain TypeScript functions reviewed
+ * like any other code — YAML can only name them and pass arguments, never
+ * supply logic.
+ */
+import { inventorySummary } from "./inventorySummary";
+import { buildRegionalEvidence, normalizePerformanceGroups } from "./performance";
+import { planMonitoringConfiguration } from "./planner/planMonitoringConfiguration";
+import { TransformInputError } from "./errors";
+
+export { TransformInputError };
+
+export interface Transform {
+  name: string;
+  description: string;
+  /** Argument names the transform requires. Checked at build time. */
+  requiredArgs: string[];
+  /** Arguments that may be supplied. Checked at build time. */
+  optionalArgs?: string[];
+  /** Pure function of its (already-resolved) arguments. Throw TransformInputError on bad input. */
+  apply(args: Record<string, unknown>): unknown | Promise<unknown>;
+}
+
+const count: Transform = {
+  name: "count",
+  description: "Number of elements in an array.",
+  requiredArgs: ["items"],
+  apply({ items }) {
+    if (!Array.isArray(items)) throw new TransformInputError("count: `items` must be an array");
+    return items.length;
+  },
+};
+
+const all: Transform[] = [
+  count,
+  {
+    name: "inventorySummary",
+    description: "Counts monitors by type, workflows, schedules and agents.",
+    requiredArgs: ["monitors", "workflows", "schedules", "agents"],
+    apply: (a) => inventorySummary(a),
+  },
+  {
+    name: "normalizePerformanceGroups",
+    description: "Consistent API/browser performance rows with safe availability.",
+    requiredArgs: ["results", "kind"],
+    apply: (a) => normalizePerformanceGroups(a),
+  },
+  {
+    name: "buildRegionalEvidence",
+    description: "Baseline-relative regional deltas with quality flags (no significance claims).",
+    requiredArgs: ["apiResults", "browserResults", "baselineLocationId", "locationIds"],
+    optionalArgs: ["measure", "minSamples"],
+    apply: (a) => buildRegionalEvidence(a),
+  },
+  {
+    name: "planMonitoringConfiguration",
+    description: "Compares a desired demo configuration with inventory; returns a non-mutating action manifest.",
+    requiredArgs: ["desired", "monitors", "workflows", "schedules", "agents", "projectId"],
+    apply: (a) => planMonitoringConfiguration(a),
+  },
+];
+
+export const TRANSFORMS: ReadonlyMap<string, Transform> = new Map(all.map((t) => [t.name, t]));

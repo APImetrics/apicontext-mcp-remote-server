@@ -1,0 +1,188 @@
+arazzo: 1.0.1
+info:
+  title: APIcontext demo monitoring configuration planner
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: plan_demo_monitoring_setup
+    summary: Plan a demo monitoring setup (plan only — does not configure)
+    description: >
+      Produces a plan for an operator to review and apply. It does not configure
+      monitoring. Given a brand, markets with already-verified https journey
+      URLs, and frequencies, it reads the selected project's inventory and
+      returns an ordered action manifest (data.configurationPlan): paired
+      HTTP/browser monitors per journey, one HTTP-only workflow per market,
+      regional HTTP/browser/workflow schedules, an optional fixed-location
+      consistency schedule, read-back verification and rollback metadata.
+      Existing resources are reused when they match exactly; unique drift is
+      proposed as an update; ambiguity is reported as a conflict. Nothing is
+      created, updated or deleted. Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [brand, markets]
+      properties:
+        brand:
+          type: string
+          minLength: 1
+          maxLength: 80
+          description: Brand name used in generated monitor, workflow and schedule names.
+        markets:
+          type: array
+          minItems: 1
+          maxItems: 20
+          description: Markets to monitor. Keys must be unique and stable across runs.
+          items:
+            type: object
+            additionalProperties: false
+            required: [key, name, region, journeys]
+            properties:
+              key:
+                type: string
+                pattern: "^[a-z0-9_]{1,32}$"
+                description: Stable market key, e.g. fr_fr.
+              name:
+                type: string
+                minLength: 1
+                maxLength: 80
+                description: Human-readable market name, e.g. France.
+              region:
+                type: string
+                pattern: "^(Country:[A-Z]{2}|Continent:[A-Z]{2}|all)$"
+                description: Schedule region, e.g. Country:FR. Must be served by the project's agents.
+              journeys:
+                type: array
+                minItems: 1
+                maxItems: 10
+                description: Ordered journeys; the market workflow preserves this order.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [key, label, url]
+                  properties:
+                    key:
+                      type: string
+                      pattern: "^[a-z0-9_]{1,32}$"
+                      description: Stable journey key, unique within the market, e.g. plp.
+                    label:
+                      type: string
+                      minLength: 1
+                      maxLength: 80
+                      description: Journey label, e.g. Product listing.
+                    url:
+                      type: string
+                      pattern: "^https://[^\\s]+$"
+                      maxLength: 2048
+                      description: Already-verified absolute https URL. The planner does not browse or verify sites.
+        frequencies:
+          type: object
+          additionalProperties: false
+          default: {}
+          properties:
+            httpSeconds: { type: integer, minimum: 60, maximum: 86400, default: 300, description: HTTP schedule frequency in seconds. }
+            browserSeconds: { type: integer, minimum: 60, maximum: 86400, default: 1800, description: Browser schedule frequency in seconds. }
+            workflowSeconds: { type: integer, minimum: 60, maximum: 86400, default: 1800, description: Workflow schedule frequency in seconds. }
+        workflow:
+          type: object
+          additionalProperties: false
+          default: {}
+          properties:
+            enabled: { type: boolean, default: true, description: Create one ordered HTTP-only workflow per market. }
+            stopOnFailure: { type: boolean, default: true, description: Stop the workflow at the first failing journey. }
+        consistency:
+          type: object
+          additionalProperties: false
+          default: {}
+          properties:
+            enabled: { type: boolean, default: false, description: Add a fixed-location consistency schedule. }
+            frequencySeconds: { type: integer, minimum: 60, maximum: 86400, default: 3600 }
+            locationIds:
+              type: array
+              maxItems: 20
+              uniqueItems: true
+              default: []
+              description: At least two agent location ids from project_inventory when enabled.
+              items: { type: string, minLength: 1, maxLength: 128 }
+            workflowMarketKeys:
+              type: array
+              maxItems: 20
+              uniqueItems: true
+              default: []
+              description: Market keys whose workflows the consistency schedule targets.
+              items: { type: string, pattern: "^[a-z0-9_]{1,32}$" }
+    steps:
+      - stepId: listMonitors
+        operationId: list-monitors
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /data
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/data
+          projectId: $response.body#/meta/project_id
+
+      - stepId: listWorkflows
+        operationId: list-workflows
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      - stepId: listSchedules
+        operationId: list-schedules
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /data
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/data
+
+      - stepId: listAgents
+        operationId: list-agents-for-project
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          agents: $response.body
+
+    x-apicontext-transforms:
+      configurationPlan:
+        name: planMonitoringConfiguration
+        args:
+          desired: $inputs
+          monitors: $steps.listMonitors.outputs.items
+          workflows: $steps.listWorkflows.outputs.items
+          schedules: $steps.listSchedules.outputs.items
+          agents: $steps.listAgents.outputs.agents
+          projectId: $steps.listMonitors.outputs.projectId
+
+    x-apicontext-lineage:
+      inventoryProjectId: $steps.listMonitors.outputs.projectId
+
+    x-apicontext-summary: "Configuration plan for {$inputs.brand}, computed from the project inventory. This is a plan for operator review — nothing has been configured."

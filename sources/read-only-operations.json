@@ -1,0 +1,17 @@
+{
+  "description": "Reviewed allowlist of non-GET operations that are read-only queries. A workflow is annotated read-only only if every step is a GET or appears here. Add entries deliberately — anything not listed is treated as destructive.",
+  "operations": [
+    "query-api-monitor-performance",
+    "query-api-performance",
+    "query-api-monitor-dns-diagnostics",
+    "query-api-dns-diagnostics",
+    "query-browser-monitor-performance",
+    "query-browser-monitor-resources",
+    "query-browser-monitor-sessions",
+    "query-browser-performance",
+    "query-browser-resources",
+    "query-browser-sessions",
+    "query-mcp-monitor-performance",
+    "query-mcp-performance"
+  ]
+}
