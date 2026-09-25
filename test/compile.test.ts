@@ -40,25 +40,34 @@ describe("compile — repository workflows", () => {
     .filter((f) => f.endsWith(".arazzo.yaml"))
     .map((f) => ({ file: `workflows/${f}`, text: readFileSync(join(ROOT, "workflows", f), "utf8") }));
 
-  it("compiles every repository workflow as read-only", () => {
+  it("compiles every repository workflow with the expected read-only/destructive split", () => {
     const { manifest } = compile({ specText, readOnlyAllowlist: allowlist, documents });
     expect(manifest.workflows.map((w) => w.workflowId)).toEqual([
       "api_performance_overview",
+      "brand_market_monitoring_setup",
       "browser_performance_overview",
+      "find_monitoring_resources",
       "monitor_health",
-      "plan_demo_monitoring_setup",
       "project_inventory",
       "regional_performance_evidence",
+      "run_and_collect",
     ]);
+    const writes = new Set(["run_and_collect"]);
     for (const wf of manifest.workflows) {
-      expect(wf.annotations, wf.workflowId).toMatchObject({ readOnlyHint: true, destructiveHint: false });
-      for (const s of wf.steps) expect(s.method === "GET" || allowlist.includes(s.operationId), `${wf.workflowId}/${s.stepId}`).toBe(true);
+      const readOnly = !writes.has(wf.workflowId);
+      expect(wf.annotations, wf.workflowId).toMatchObject({ readOnlyHint: readOnly, destructiveHint: !readOnly });
+      if (readOnly) {
+        for (const s of wf.steps) expect(s.method === "GET" || allowlist.includes(s.operationId), `${wf.workflowId}/${s.stepId}`).toBe(true);
+      }
     }
+    const run = manifest.workflows.find((w) => w.workflowId === "run_and_collect")!;
+    expect(run.steps.map((s) => [s.operationId, s.method])).toEqual([["run-monitor", "POST"], ["get-result", "GET"]]);
+    expect(run.steps[1].onFailure[0]).toMatchObject({ type: "retry", stepId: "collect", retryAfter: 3, retryLimit: 20 });
   });
 
   it("keeps the planner to inventory reads only", () => {
     const { manifest } = compile({ specText, readOnlyAllowlist: allowlist, documents });
-    const planner = manifest.workflows.find((w) => w.workflowId === "plan_demo_monitoring_setup")!;
+    const planner = manifest.workflows.find((w) => w.workflowId === "brand_market_monitoring_setup")!;
     expect(planner.steps.map((s) => [s.operationId, s.method, s.pathTemplate])).toEqual([
       ["list-monitors", "GET", "/api/3/monitors/"],
       ["list-workflows", "GET", "/api/2/workflows/"],

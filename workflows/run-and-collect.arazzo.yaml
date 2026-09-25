@@ -1,0 +1,97 @@
+arazzo: 1.0.1
+info:
+  title: APIcontext run and collect
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: run_and_collect
+    summary: Run a monitor now and collect its result
+    description: >
+      Trigger an on-demand run of a monitor in the selected project (optionally
+      from one agent location) and wait for the result. Returns whether it
+      passed, the result category (PASS, SLOW, WARNING or FAIL), the location
+      that ran it and the result id. This starts a real run of the monitor. It
+      waits up to about 60 seconds for the result; if the run has not completed
+      by then it fails with RETRY_LIMIT and the result id can be checked later.
+      Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [monitorId]
+      properties:
+        monitorId:
+          type: string
+          minLength: 1
+          description: Monitor id (from find_monitoring_resources or project_inventory).
+        locationId:
+          type: string
+          minLength: 1
+          description: Optional agent location id to run from. Omit to let the platform choose.
+        runDelaySeconds:
+          type: integer
+          minimum: 0
+          maximum: 60
+          default: 0
+          description: Delay before the run starts, in seconds.
+    steps:
+      - stepId: run
+        description: Trigger the run.
+        operationId: run-monitor
+        parameters:
+          - name: monitor_id
+            in: path
+            value: $inputs.monitorId
+        requestBody:
+          contentType: application/json
+          payload:
+            location_id: $inputs.locationId
+            run_delay: $inputs.runDelaySeconds
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          resultId: $response.body#/result_id
+          locationId: $response.body#/location_id
+
+      - stepId: collect
+        description: Poll for the result until the run has completed.
+        operationId: get-result
+        parameters:
+          - name: result_key_str
+            in: path
+            value: $steps.run.outputs.resultId
+        successCriteria:
+          - condition: $statusCode == 200
+          - condition: $response.body#/meta/result != ''
+        onFailure:
+          - name: waitForResult
+            type: retry
+            stepId: collect
+            retryAfter: 3
+            retryLimit: 20
+        outputs:
+          meta: $response.body#/meta
+
+    outputs:
+      resultId: $steps.run.outputs.resultId
+
+    x-apicontext-transforms:
+      outcome:
+        name: summarizeRunOutcome
+        args:
+          resultId: $steps.run.outputs.resultId
+          meta: $steps.collect.outputs.meta
+
+    x-apicontext-lineage:
+      monitorId: $inputs.monitorId
+      resultId: $steps.run.outputs.resultId
+
+    x-apicontext-limits:
+      workflowTimeoutMs: 120000
+      maxRetriesPerStep: 25
+      maxTotalRetries: 25
+
+    x-apicontext-summary: "Ran monitor {$inputs.monitorId}; result {$steps.run.outputs.resultId}."

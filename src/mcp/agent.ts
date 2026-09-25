@@ -5,6 +5,7 @@ import { ApiClient, type TokenHolder } from "../api/client";
 import { registerCoreTools } from "./coreTools";
 import { registerDiscoveryTools } from "./discoveryTools";
 import { registerWorkflowTools } from "./workflowTools";
+import { registerApplyTools } from "./applyTools";
 
 /**
  * One Durable Object per MCP session. `this.props` carries the authenticated
@@ -26,6 +27,7 @@ export class ApimMcpAgent extends McpAgent<Env, SessionState, Props> {
     const api = new ApiClient(this.env, tokens);
     registerCoreTools(this.server, this, api);
     registerWorkflowTools(this.server, this, api);
+    registerApplyTools(this.server, this, api);
     registerDiscoveryTools(this.server);
   }
 

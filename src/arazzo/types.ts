@@ -193,7 +193,15 @@ export type ErrorCode =
   | "PAGINATION_FAILED"
   | "REQUEST_LIMIT"
   | "UPSTREAM_ERROR"
-  | "INTERNAL_ERROR";
+  | "INTERNAL_ERROR"
+  // Manifest execution (src/apply)
+  | "PLAN_FAILED"
+  | "PLAN_HASH_MISMATCH"
+  | "PLAN_BLOCKED"
+  | "UPDATES_REQUIRE_OPT_IN"
+  | "ACTION_FAILED"
+  | "REF_UNRESOLVED"
+  | "VERIFICATION_FAILED";
 
 export interface EnvelopeWarning {
   code: string;
@@ -218,6 +226,10 @@ export interface OperationLineage {
   attempt: number;
   /** Page number (1-based) for paginated steps. */
   page?: number;
+  /** True for requests that create or change resources. */
+  mutation?: boolean;
+  /** Manifest action that issued the request (apply tool only). */
+  actionId?: string;
 }
 
 export interface WorkflowEnvelope {

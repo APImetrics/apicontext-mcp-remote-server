@@ -4,6 +4,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerWorkflowTools } from "../src/mcp/workflowTools";
 import { registerDiscoveryTools } from "../src/mcp/discoveryTools";
+import { registerApplyTools } from "../src/mcp/applyTools";
 import type { OperationInvoker, OperationRequest } from "../src/arazzo/types";
 
 /**
@@ -14,6 +15,7 @@ import type { OperationInvoker, OperationRequest } from "../src/arazzo/types";
 async function connect(projectId: string | undefined, invoker: OperationInvoker) {
   const server = new McpServer({ name: "test", version: "0.0.0" });
   registerWorkflowTools(server, { getProjectId: () => projectId }, invoker);
+  registerApplyTools(server, { getProjectId: () => projectId }, invoker);
   registerDiscoveryTools(server);
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   await server.connect(serverT);
@@ -34,6 +36,7 @@ const perf = (metrics: Record<string, unknown>) => ({
 const fakeApi = (calls: OperationRequest[] = []): OperationInvoker => ({
   invoke: async (req) => {
     calls.push(req);
+    const polls = calls.filter((c) => c.operationId === "get-result").length;
     const meta = (next: string | null) => ({ project_id: "p1", next_cursor: next, more: Boolean(next) });
     switch (req.operationId) {
       case "get-monitor":
@@ -63,6 +66,13 @@ const fakeApi = (calls: OperationRequest[] = []): OperationInvoker => ({
         return { status: 200, body: perf({ total: { sample_count: 96, p50: 210, mean: 230 } }) };
       case "query-browser-performance":
         return { status: 200, body: perf({ lcp: { sample_count: 96, p50: 1800 } }) };
+      case "run-monitor":
+        return { status: 200, body: { call_id: "m1", location_id: req.body && (req.body as any).location_id ? (req.body as any).location_id : "fr-api-1", result_id: "r1" } };
+      case "get-result":
+        // Not ready for the first two polls, then complete.
+        return polls < 3
+          ? { status: 404, body: {} }
+          : { status: 200, body: { id: "r1", meta: { result: "OK", result_category: "PASS", agent_type: "api", call_name: "Checkout API", location_id: "fr-api-1", start_time: "2026-09-25T10:00:00Z" } } };
       default:
         return { status: 404, body: { message: `unexpected ${req.operationId}` } };
     }
@@ -73,23 +83,29 @@ const WINDOW = { from: "2026-09-23T00:00:00Z", to: "2026-09-24T00:00:00Z" };
 const CALLS: Record<string, Record<string, unknown>> = {
   monitor_health: { monitorId: "m1", ...WINDOW },
   project_inventory: {},
+  find_monitoring_resources: { query: "checkout" },
+  run_and_collect: { monitorId: "m1", locationId: "fr-api-1" },
   api_performance_overview: { ...WINDOW },
   browser_performance_overview: { ...WINDOW, locationIds: ["fr-www-1"] },
   regional_performance_evidence: { ...WINDOW, locationIds: ["fr-api-1", "de-api-1"], baselineLocationId: "fr-api-1" },
-  plan_demo_monitoring_setup: {
+  brand_market_monitoring_setup: {
     brand: "Example",
     markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr" }] }],
   },
 };
 
 describe("MCP surface", () => {
-  it("lists every workflow plus discovery tools, all read-only", async () => {
+  it("lists every workflow plus apply and discovery tools, with correct read-only flags", async () => {
     const client = await connect("p1", fakeApi());
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name).sort()).toEqual([...Object.keys(CALLS), "describe_operation", "search_operations"].sort());
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      [...Object.keys(CALLS), "apply_monitoring_plan", "describe_operation", "search_operations"].sort(),
+    );
     expect(tools.map((t) => t.name)).not.toContain("call_operation");
+    const writes = new Set(["run_and_collect", "apply_monitoring_plan"]);
     for (const t of tools) {
-      expect(t.annotations?.readOnlyHint, t.name).toBe(true);
+      expect(t.annotations?.readOnlyHint, t.name).toBe(!writes.has(t.name));
+      expect(t.annotations?.destructiveHint ?? false, t.name).toBe(writes.has(t.name));
       if (Object.keys(CALLS).includes(t.name)) {
         expect(Object.keys(t.outputSchema!.properties!), t.name).toEqual(
           expect.arrayContaining(["status", "data", "summary", "warnings", "quality", "lineage", "execution", "artifacts"]),
@@ -101,7 +117,7 @@ describe("MCP surface", () => {
   it("publishes the planner's nested desired-state schema", async () => {
     const client = await connect("p1", fakeApi());
     const { tools } = await client.listTools();
-    const planner = tools.find((t) => t.name === "plan_demo_monitoring_setup")!;
+    const planner = tools.find((t) => t.name === "brand_market_monitoring_setup")!;
     expect(planner.description).toMatch(/does not configure monitoring/);
     const schema = planner.inputSchema as any;
     expect(schema.additionalProperties).toBe(false);
@@ -121,12 +137,12 @@ describe("MCP surface", () => {
     expect(res.isError, JSON.stringify(env?.error)).toBeFalsy();
     expect(env.status).toBe("ok");
     expect(env.lineage.projectId).toBe("p1");
-  });
+  }, 15_000);
 
   it("plans from inventory calls only, merging paginated monitors", async () => {
     const calls: OperationRequest[] = [];
     const client = await connect("p1", fakeApi(calls));
-    const res = await client.callTool({ name: "plan_demo_monitoring_setup", arguments: CALLS.plan_demo_monitoring_setup });
+    const res = await client.callTool({ name: "brand_market_monitoring_setup", arguments: CALLS.brand_market_monitoring_setup });
     const env = res.structuredContent as any;
 
     expect(calls.every((c) => c.method === "GET")).toBe(true);
@@ -149,8 +165,8 @@ describe("MCP surface", () => {
   it("rejects unknown fields in the desired state (no credentials accepted)", async () => {
     const client = await connect("p1", fakeApi());
     const res = await client.callTool({
-      name: "plan_demo_monitoring_setup",
-      arguments: { ...CALLS.plan_demo_monitoring_setup, apiKey: "secret" },
+      name: "brand_market_monitoring_setup",
+      arguments: { ...CALLS.brand_market_monitoring_setup, apiKey: "secret" },
     });
     expect(res.isError).toBe(true);
   });
@@ -193,5 +209,44 @@ describe("MCP surface", () => {
     const desc = await client.callTool({ name: "describe_operation", arguments: { operationId: "create-schedule" } });
     const op = JSON.parse((desc.content as any)[0].text);
     expect(op).toMatchObject({ method: "POST", path: "/api/3/schedules/", readOnly: false, usedByWorkflows: [] });
+  });
+
+  it("run_and_collect triggers the run, polls until the result exists, and summarizes it", async () => {
+    const calls: OperationRequest[] = [];
+    const client = await connect("p1", fakeApi(calls));
+    const res = await client.callTool({ name: "run_and_collect", arguments: CALLS.run_and_collect });
+    const env = res.structuredContent as any;
+    expect(res.isError, JSON.stringify(env.error)).toBeFalsy();
+    expect(calls.map((c) => c.operationId)).toEqual(["run-monitor", "get-result", "get-result", "get-result"]);
+    expect(calls[0]).toMatchObject({ method: "POST", path: "/api/3/monitors/m1/run", body: { location_id: "fr-api-1", run_delay: 0 } });
+    expect(calls[1].path).toBe("/api/2/results/r1/");
+    expect(env.data.outcome).toMatchObject({ passed: true, category: "PASS", resultId: "r1", locationId: "fr-api-1" });
+    expect(env.quality.retries).toBe(2);
+    expect(env.lineage.sourceIds).toEqual({ monitorId: "m1", resultId: "r1" });
+  }, 15_000);
+
+  it("find_monitoring_resources returns ids with membership and refuses an empty filter", async () => {
+    const client = await connect("p1", fakeApi());
+    const res = await client.callTool({ name: "find_monitoring_resources", arguments: { query: "checkout" } });
+    const results = (res.structuredContent as any).data.results;
+    expect(results.matches).toEqual([
+      expect.objectContaining({ id: "m1", kind: "api", name: "Checkout API", url: "https://ex.com/api", schedules: [], workflows: [] }),
+    ]);
+    const empty = await client.callTool({ name: "find_monitoring_resources", arguments: {} });
+    expect(empty.isError).toBe(true);
+    expect((empty.structuredContent as any).error.code).toBe("TRANSFORM_FAILED");
+  });
+
+  it("apply_monitoring_plan publishes the desired-state schema plus the gate fields", async () => {
+    const client = await connect("p1", fakeApi());
+    const { tools } = await client.listTools();
+    const apply = tools.find((t) => t.name === "apply_monitoring_plan")!;
+    const props = (apply.inputSchema as any).properties;
+    expect(Object.keys(props)).toEqual(expect.arrayContaining(["brand", "markets", "planHash", "mode", "applyUpdates", "rollbackOnFailure"]));
+    expect(props.planHash.pattern).toBe("^[0-9a-f]{64}$");
+    expect(apply.description).toMatch(/refuses if it differs/);
+    const res = await client.callTool({ name: "apply_monitoring_plan", arguments: { ...CALLS.brand_market_monitoring_setup, planHash: "0".repeat(64) } });
+    expect(res.isError).toBe(true);
+    expect((res.structuredContent as any).error.code).toBe("PLAN_HASH_MISMATCH");
   });
 });

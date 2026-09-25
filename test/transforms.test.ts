@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { buildRegionalEvidence, normalizePerformanceGroups } from "../src/arazzo/transforms/performance";
 import { inventorySummary } from "../src/arazzo/transforms/inventorySummary";
 import { toZod } from "../src/mcp/schema";
+import { findResources } from "../src/arazzo/transforms/findResources";
+import { summarizeRunOutcome } from "../src/arazzo/transforms/runOutcome";
 import { z } from "zod";
 
 const group = (locationId: string | null, sample_count: number, pass_count: number, metrics: Record<string, any>) => ({
@@ -127,5 +129,41 @@ describe("toZod (recursive MCP schemas)", () => {
     expect(t.safeParse({ markets: [{ key: "fr", channels: ["ftp"] }] }).success).toBe(false);
     expect(t.safeParse({ markets: [{ key: "fr", channels: [], secret: "x" }] }).success).toBe(false);
     expect(t.safeParse({ markets: [] }).success).toBe(false);
+  });
+});
+
+describe("findResources", () => {
+  const monitors = [
+    { id: "m1", meta: { monitor_type: "api", name: "Checkout API", tags: ["prod"] }, request: { url: "https://EX.com/api/", method: "GET" } },
+    { id: "m2", meta: { monitor_type: "www", name: "Home page", tags: [] }, setup: { url: "https://ex.com" } },
+  ];
+  const workflows = [{ id: "w1", meta: { name: "Journey" }, workflow: { call_ids: ["m1"] } }];
+  const schedules = [{ meta: { id: "s1", name: "Every 5" }, schedule: { frequency: 300, target_ids: ["m1", "w1"], regions: ["all"], locations: [] } }];
+
+  it("matches by url (normalized) and reports membership", () => {
+    const r = findResources({ monitors, workflows, schedules, filters: { url: "https://ex.com/api" } });
+    expect(r.total).toBe(1);
+    expect(r.matches[0]).toMatchObject({ id: "m1", schedules: [{ id: "s1", frequency: 300 }], workflows: [{ id: "w1" }] });
+  });
+
+  it("filters by type/tag/ids and truncates to limit", () => {
+    expect(findResources({ monitors, workflows, schedules, filters: { type: "schedule" } }).matches[0]).toMatchObject({ id: "s1", targetIds: ["m1", "w1"] });
+    expect(findResources({ monitors, workflows, schedules, filters: { tag: "prod" } }).matches.map((m) => m.id)).toEqual(["m1"]);
+    expect(findResources({ monitors, workflows, schedules, filters: { ids: ["w1", "m2"] } }).matches.map((m) => m.id)).toEqual(["w1", "m2"]); // sorted by kind
+    const r = findResources({ monitors, workflows, schedules, filters: { query: "e", limit: 1 } });
+    expect(r).toMatchObject({ truncated: true, total: 4 });
+    expect(r.matches).toHaveLength(1);
+  });
+
+  it("refuses an empty filter", () => {
+    expect(() => findResources({ monitors, workflows, schedules, filters: {} })).toThrow(/at least one/);
+  });
+});
+
+describe("summarizeRunOutcome", () => {
+  it("treats PASS and SLOW as passed and tolerates missing fields", () => {
+    expect(summarizeRunOutcome({ resultId: "r", meta: { result_category: "slow", result: "OK" } })).toMatchObject({ passed: true, category: "SLOW" });
+    expect(summarizeRunOutcome({ resultId: "r", meta: { result_category: "FAIL" } })).toMatchObject({ passed: false, result: null, locationId: null });
+    expect(summarizeRunOutcome({ resultId: "r", meta: {} }).passed).toBeNull();
   });
 });

@@ -7,6 +7,8 @@
 import { inventorySummary } from "./inventorySummary";
 import { buildRegionalEvidence, normalizePerformanceGroups } from "./performance";
 import { planMonitoringConfiguration } from "./planner/planMonitoringConfiguration";
+import { summarizeRunOutcome } from "./runOutcome";
+import { findResources } from "./findResources";
 import { TransformInputError } from "./errors";
 
 export { TransformInputError };
@@ -58,6 +60,18 @@ const all: Transform[] = [
     description: "Compares a desired demo configuration with inventory; returns a non-mutating action manifest.",
     requiredArgs: ["desired", "monitors", "workflows", "schedules", "agents", "projectId"],
     apply: (a) => planMonitoringConfiguration(a),
+  },
+  {
+    name: "summarizeRunOutcome",
+    description: "Pass/fail outcome from a get-result meta block.",
+    requiredArgs: ["resultId", "meta"],
+    apply: (a) => summarizeRunOutcome(a),
+  },
+  {
+    name: "findResources",
+    description: "Filter inventory by name/url/tag/type/ids with schedule and workflow membership.",
+    requiredArgs: ["monitors", "workflows", "schedules", "filters"],
+    apply: (a) => findResources(a),
   },
 ];
 

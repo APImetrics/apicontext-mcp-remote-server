@@ -43,7 +43,7 @@ export function registerWorkflowTools(server: McpServer, session: SessionContext
 }
 
 /** Envelope → MCP result: structured content plus a readable text rendering. */
-function present(env: WorkflowEnvelope) {
+export function present(env: WorkflowEnvelope) {
   const lines = [env.summary];
   if (env.error) {
     lines.push(`Error ${env.error.code}${env.error.stepId ? ` at step ${env.error.stepId}` : ""}: ${env.error.message}`);

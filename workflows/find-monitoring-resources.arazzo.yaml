@@ -1,0 +1,112 @@
+arazzo: 1.0.1
+info:
+  title: APIcontext resource lookup
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: find_monitoring_resources
+    summary: Find monitors, workflows and schedules by name, URL, tag or id
+    description: >
+      Look up resources in the selected project without listing the whole
+      inventory. Filter by a name substring, a URL, a tag, a resource type or
+      specific ids; at least one filter is required. Each match includes its
+      id, the schedules it belongs to, and (for monitors) the workflows that
+      include it. Use this to get the ids other tools need. Read-only.
+      Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Case-insensitive substring of the resource name.
+        url:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Match monitors whose target URL equals this (scheme/host case-insensitive, trailing slash ignored).
+        tag:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Only resources carrying this tag.
+        type:
+          type: string
+          enum: [api, www, mcp, workflow, schedule]
+          description: Restrict to one resource type (api = HTTP monitors, www = browser monitors).
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          description: Specific resource ids to look up.
+          items: { type: string, minLength: 1 }
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 20
+          description: Maximum matches to return.
+    steps:
+      - stepId: listMonitors
+        operationId: list-monitors
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /data
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/data
+
+      - stepId: listWorkflows
+        operationId: list-workflows
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      - stepId: listSchedules
+        operationId: list-schedules
+        parameters:
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /data
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 20
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/data
+
+    x-apicontext-transforms:
+      results:
+        name: findResources
+        args:
+          monitors: $steps.listMonitors.outputs.items
+          workflows: $steps.listWorkflows.outputs.items
+          schedules: $steps.listSchedules.outputs.items
+          filters: $inputs

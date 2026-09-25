@@ -97,15 +97,18 @@ handled the failure. Error codes: `PROJECT_NOT_SELECTED`, `INVALID_INPUT`,
 
 - **Core:** `whoami`, `list_projects`, `select_project` (checks the id against
   the user's projects).
-- **Workflow tools** (one per manifest entry; all read-only, all project-scoped):
-  | Tool | What it returns |
-  |---|---|
-  | `project_inventory` | paginated monitors, workflows, schedules, agents + `summary` counts |
-  | `plan_demo_monitoring_setup` | `configurationPlan` — an action manifest (see below). **A plan, not configuration.** |
-  | `api_performance_overview` | API performance rows by monitor × location for a UTC window |
-  | `browser_performance_overview` | browser vitals/timing/page-weight rows by monitor × location |
-  | `regional_performance_evidence` | baseline-relative per-location deltas + quality flags (descriptive only) |
-  | `monitor_health` | one API monitor's record + normalized performance for a window |
+- **Workflow tools** (one per manifest entry; all project-scoped):
+  | Tool | Kind | What it does |
+  |---|---|---|
+  | `find_monitoring_resources` | read | name/URL/tag/type/ids → ids with schedule and workflow membership; at least one filter required |
+  | `project_inventory` | read | paginated monitors, workflows, schedules, agents + `summary` counts |
+  | `brand_market_monitoring_setup` | read | `configurationPlan` — an action manifest (see below). **A plan, not configuration.** |
+  | `monitor_health` | read | one API monitor's record + normalized performance for a window |
+  | `api_performance_overview` | read | API performance rows by monitor × location for a UTC window |
+  | `browser_performance_overview` | read | browser vitals/timing/page-weight rows by monitor × location |
+  | `regional_performance_evidence` | read | baseline-relative per-location deltas + quality flags (descriptive only) |
+  | `run_and_collect` | **write** | runs a monitor now (optionally from one location), polls `get-result` every 3 s for up to ~60 s, returns pass/fail + result id |
+- **`apply_monitoring_plan`** (**write**, native — `src/apply/`): executes a reviewed plan. See *Applying a plan* below.
 - **Discovery:** `search_operations` and `describe_operation`. These are
   read-only lookups over the OpenAPI index, meant for spotting missing
   workflows. There is intentionally **no** generic `call_operation` tool.
@@ -141,7 +144,7 @@ APIcontext extensions (anything else starting with `x-` is rejected):
 
 | Key | Purpose |
 |---|---|
-| `x-apicontext-transforms` | `{key: {name, args}}` — allowlisted transforms (`src/arazzo/transforms/registry.ts`): `count`, `inventorySummary`, `normalizePerformanceGroups`, `buildRegionalEvidence`, `planMonitoringConfiguration`. No code in YAML. |
+| `x-apicontext-transforms` | `{key: {name, args}}` — allowlisted transforms (`src/arazzo/transforms/registry.ts`): `count`, `inventorySummary`, `normalizePerformanceGroups`, `buildRegionalEvidence`, `planMonitoringConfiguration`, `summarizeRunOutcome`, `findResources`. No code in YAML. |
 | `x-apicontext-pagination` (step) | `{itemsPointer, nextCursorPointer, morePointer?, cursorParameter, maxPages, maxItems}` — GET only; pages are merged so step outputs see every item; repeated cursors, malformed or failed pages, and exceeded caps fail the run. |
 | `x-apicontext-lineage` | `{name: expr}` → `lineage.sourceIds` |
 | `x-apicontext-summary` | `{$…}` template for `summary` |
@@ -151,7 +154,7 @@ APIcontext extensions (anything else starting with `x-` is rejected):
 Workflow: add `workflows/<name>.arazzo.yaml`, run `npm run build:workflows`,
 run `npm test`, then deploy. No TypeScript changes are needed.
 
-## Configuration plan contract (`plan_demo_monitoring_setup`)
+## Configuration plan contract (`brand_market_monitoring_setup`)
 
 Input: `brand`, `markets[]{key, name, region, journeys[]{key, label, url}}`,
 optional `frequencies` (HTTP 300 s, browser 1800 s, workflow 1800 s),
@@ -190,8 +193,37 @@ consistency schedule over selected market workflows.
   fingerprint (no timestamps). `blocked` = unsafe to apply; `needs_review` =
   updates or warnings; `ready` = create/reuse only.
 
-The planner reads inventory only. Operators apply the manifest externally; a
-future `apply_monitoring_plan` tool will consume the same contract.
+The planner reads inventory only.
+
+## Applying a plan (`apply_monitoring_plan`)
+
+Input = the same desired state as `brand_market_monitoring_setup` **plus**
+`planHash` (the hash a human reviewed), `mode` (`apply` | `dry_run`),
+`applyUpdates` (default false) and `rollbackOnFailure` (default true).
+
+1. The server **re-plans against live inventory** by running the read-only
+   planning workflow. If the new `planHash` differs from the reviewed one
+   (inventory or desired state changed) the apply is refused
+   (`PLAN_HASH_MISMATCH`). A `blocked` plan is refused (`PLAN_BLOCKED`).
+   Plans containing `update` actions are refused unless `applyUpdates: true`
+   (`UPDATES_REQUIRE_OPT_IN`).
+2. `create`/`update` actions run in phase order (monitors → workflows →
+   regional schedules → consistency). `$actionRef`s are resolved from earlier
+   responses. `reuse` actions are skipped. Every request is journaled
+   (`data.journal`) and appears in `lineage.operations` with `mutation: true`.
+3. Each executed action is **verified** by reading the resource back and
+   comparing its `verification.expect` pointers (set-compare for
+   `target_ids`/`regions`/`locations`/`tags`; ordered for `call_ids`).
+4. On any failure after the first mutation, and if `rollbackOnFailure`, the
+   run **compensates** in reverse order: deletes what *this run* created and
+   restores what it updated (`data.compensation`). Nothing else is ever deleted.
+   Incomplete compensation is reported as `status: partial`, never hidden.
+5. Re-running a fully applied plan performs zero mutations
+   (`data.alreadyApplied: true`). `mode: dry_run` lists the execution order
+   without making any requests.
+
+Limits: 200 requests, 90 s total, 20 s per request. Operators still confirm
+before the client calls this tool (it is annotated destructive).
 
 ## Develop & deploy
 
@@ -216,7 +248,7 @@ the compiler re-validates every workflow against the new spec.
 
 ## Deliberately out of scope for v1
 
-- applying configuration plans or any mutation via MCP (`apply_monitoring_plan`, `run_monitor`, polling);
+- deleting resources via MCP, or applying anything other than a server-generated plan;
 - natural-language query planning;
 - a general analytics engine;
 - deck generation;

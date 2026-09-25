@@ -13,7 +13,7 @@ workflows:
     description: >
       List every monitor, workflow and schedule in the selected project, plus
       the agents (locations) available to it, with summarized counts. Read-only.
-      This inventory is also the source state for plan_demo_monitoring_setup.
+      This inventory is also the source state for brand_market_monitoring_setup.
       Requires select_project first.
     inputs:
       type: object

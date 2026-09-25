@@ -69,6 +69,7 @@ export const RESERVED_TOOL_NAMES = new Set([
   "search_operations",
   "describe_operation",
   "call_operation",
+  "apply_monitoring_plan",
 ]);
 
 const PROJECT_HEADER = "apimetrics-project-id";
