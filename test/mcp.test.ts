@@ -66,9 +66,35 @@ const fakeApi = (calls: OperationRequest[] = []): OperationInvoker => ({
         return { status: 200, body: perf({ total: { sample_count: 96, p50: 210, mean: 230 } }) };
       case "query-browser-performance":
         return { status: 200, body: perf({ lcp: { sample_count: 96, p50: 1800 } }) };
+      case "list-results": {
+        const cat = req.query.result_category;
+        const item = (id: string, http: number) => ({
+          id,
+          meta: { call_id: "m1", location_id: "fr-api-1", start_time: "2026-10-10T07:50:00Z", result_category: cat, result: "HTTP 503", url: "https://ex.com/api", domain: "ex.com", http_code: http },
+          timing: { total: 1200 },
+        });
+        return cat === "FAIL"
+          ? req.query.cursor
+            ? { status: 200, body: { results: [item("f2", 503)], meta: { next_cursor: null, more: false, project_id: "p1" } } }
+            : { status: 200, body: { results: [item("f1", 503)], meta: { next_cursor: "c2", more: true, project_id: "p1" } } }
+          : { status: 200, body: { results: [item("w1", 200)], meta: { next_cursor: null, more: false, project_id: "p1" } } };
+      }
       case "run-monitor":
         return { status: 200, body: { call_id: "m1", location_id: req.body && (req.body as any).location_id ? (req.body as any).location_id : "fr-api-1", result_id: "r1" } };
       case "get-result":
+        if (req.query.mode === "full") {
+          return {
+            status: 200,
+            body: {
+              id: "r1",
+              meta: { result: "HTTP 503", result_category: "FAIL", call_id: "m1", call_name: "Checkout API", location_id: "fr-api-1", agent_type: "api", start_time: "2026-10-10T07:50:00Z", http_code: 503, url: "https://ex.com/api" },
+              timing: { dns: 10, tcp: 20, handshake: 30, upload: 1, processing: 1100, download: 5, total: 1166 },
+              messages: [{ message: "Upstream returned 503" }, { message: "Authorization: Bearer SUPERSECRET" }],
+              request: { headers: { Authorization: "Bearer SUPERSECRET" }, body: "card=4111111111111111" },
+              response: { body: "<html>customer data</html>", headers: { "set-cookie": "sid=SECRETCOOKIE" } },
+            },
+          };
+        }
         // Not ready for the first two polls, then complete.
         return polls < 3
           ? { status: 404, body: {} }
@@ -85,6 +111,8 @@ const CALLS: Record<string, Record<string, unknown>> = {
   project_inventory: {},
   find_monitoring_resources: { query: "checkout" },
   run_and_collect: { monitorId: "m1", locationId: "fr-api-1" },
+  recent_failures: { lastMinutes: 30 },
+  result_detail: { resultId: "r1" },
   api_performance_overview: { ...WINDOW },
   browser_performance_overview: { ...WINDOW, locationIds: ["fr-www-1"] },
   regional_performance_evidence: { ...WINDOW, locationIds: ["fr-api-1", "de-api-1"], baselineLocationId: "fr-api-1" },
@@ -104,6 +132,7 @@ describe("MCP surface", () => {
     expect(tools.map((t) => t.name)).not.toContain("call_operation");
     const writes = new Set(["run_and_collect", "apply_monitoring_plan"]);
     for (const t of tools) {
+      expect(t.title, `${t.name} needs a title for directory listing`).toBeTruthy();
       expect(t.annotations?.readOnlyHint, t.name).toBe(!writes.has(t.name));
       expect(t.annotations?.destructiveHint ?? false, t.name).toBe(writes.has(t.name));
       if (Object.keys(CALLS).includes(t.name)) {
@@ -193,7 +222,8 @@ describe("MCP surface", () => {
     const client = await connect("p1", fakeApi(calls));
     await client.callTool({ name: "api_performance_overview", arguments: WINDOW });
     expect(calls[0].body).toEqual({
-      ...WINDOW,
+      from: "2026-09-23T00:00:00.000Z",
+      to: "2026-09-24T00:00:00.000Z",
       metrics: ["total", "dns", "connect", "tls", "ttfb", "response"],
       group_by: ["monitor", "location"],
     });
@@ -248,5 +278,64 @@ describe("MCP surface", () => {
     const res = await client.callTool({ name: "apply_monitoring_plan", arguments: { ...CALLS.brand_market_monitoring_setup, planHash: "0".repeat(64) } });
     expect(res.isError).toBe(true);
     expect((res.structuredContent as any).error.code).toBe("PLAN_HASH_MISMATCH");
+  });
+
+  it("accepts a relative window and records the resolved window in lineage", async () => {
+    const calls: OperationRequest[] = [];
+    const client = await connect("p1", fakeApi(calls));
+    const res = await client.callTool({ name: "api_performance_overview", arguments: { lastMinutes: 30 } });
+    const env = res.structuredContent as any;
+    expect(res.isError, JSON.stringify(env.error)).toBeFalsy();
+    const body = calls[0].body as any;
+    expect(new Date(body.to).getTime() - new Date(body.from).getTime()).toBe(30 * 60_000);
+    expect(env.lineage.sourceIds).toEqual({ windowFrom: body.from, windowTo: body.to });
+
+    const neither = await client.callTool({ name: "api_performance_overview", arguments: {} });
+    expect(neither.isError).toBe(true);
+    expect((neither.structuredContent as any).error).toMatchObject({ code: "INVALID_INPUT" });
+    expect((neither.structuredContent as any).error.message).toMatch(/lastMinutes/);
+
+    const both = await client.callTool({ name: "api_performance_overview", arguments: { ...WINDOW, lastMinutes: 5 } });
+    expect((both.structuredContent as any).error.message).toMatch(/not both/);
+  });
+
+  it("recent_failures groups paginated FAIL and WARNING results by monitor", async () => {
+    const calls: OperationRequest[] = [];
+    const client = await connect("p1", fakeApi(calls));
+    const res = await client.callTool({ name: "recent_failures", arguments: {} });
+    const env = res.structuredContent as any;
+    expect(res.isError, JSON.stringify(env.error)).toBeFalsy();
+    expect(calls.map((c) => c.query.result_category)).toEqual(["FAIL", "FAIL", "WARNING"]);
+    expect(env.data.failures.window.minutes).toBe(60);
+    expect(env.data.failures.totals).toEqual({ fail: 2, warning: 1, monitorsAffected: 1, locationsAffected: 1 });
+    expect(env.data.failures.monitors[0]).toMatchObject({
+      callId: "m1",
+      failCount: 2,
+      warningCount: 1,
+      httpCodes: { "503": 2, "200": 1 },
+      sampleResultIds: ["f1", "f2"],
+      locations: [{ locationId: "fr-api-1", count: 3 }],
+    });
+
+    const noWarn = await client.callTool({ name: "recent_failures", arguments: { includeWarnings: false } });
+    expect((noWarn.structuredContent as any).data.failures.totals.warning).toBe(0);
+  });
+
+  it("result_detail returns whitelisted evidence and never leaks bodies, headers or secrets", async () => {
+    const client = await connect("p1", fakeApi());
+    const res = await client.callTool({ name: "result_detail", arguments: { resultId: "r1" } });
+    const env = res.structuredContent as any;
+    expect(res.isError, JSON.stringify(env.error)).toBeFalsy();
+    expect(env.data.detail).toMatchObject({
+      resultId: "r1",
+      passed: false,
+      category: "FAIL",
+      httpCode: 503,
+      locationId: "fr-api-1",
+      timingMs: { total: 1166, processing: 1100 },
+      messages: ["Upstream returned 503"],
+    });
+    const text = JSON.stringify(res);
+    for (const secret of ["SUPERSECRET", "SECRETCOOKIE", "4111111111111111", "customer data"]) expect(text).not.toContain(secret);
   });
 });

@@ -48,7 +48,7 @@ export function registerApplyTools(server: McpServer, session: SessionContext, i
         "then verifies each by reading it back. Pass the planHash a human reviewed: the server recomputes the plan against " +
         "live inventory and refuses if it differs (inventory changed) or is blocked. Existing matching resources are reused; " +
         "updates to existing resources require applyUpdates: true. Nothing is ever deleted, except to roll back this run's own " +
-        "creates on failure. Re-running a fully applied plan makes no changes. This tool changes configuration; confirm with the user first.",
+        "creates on failure. Re-running a fully applied plan makes no changes. This tool changes configuration; confirm with the user first. Not for incident response.",
       inputSchema,
       annotations: {
         title: "Apply a reviewed monitoring plan",

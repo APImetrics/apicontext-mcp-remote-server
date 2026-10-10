@@ -16,6 +16,7 @@ import {
 } from "../src/arazzo/expressions";
 import { DEFAULT_LIMITS, LIMIT_KEYS, MAX_LIMITS, MAX_PAGES, MAX_PAGINATED_ITEMS } from "../src/arazzo/limits";
 import { TRANSFORMS } from "../src/arazzo/transforms/registry";
+import { DERIVATIONS } from "../src/arazzo/derived/registry";
 import type {
   JsonSchemaObject,
   Limits,
@@ -86,6 +87,7 @@ const WORKFLOW_KEYS = new Set([
   "steps",
   "outputs",
   "x-apicontext-transforms",
+  "x-apicontext-derived-inputs",
   "x-apicontext-lineage",
   "x-apicontext-summary",
   "x-apicontext-limits",
@@ -152,8 +154,8 @@ function describeAmbiguity(candidates: OpInfo[]): string {
   return candidates.map((c) => `${c.method} ${c.path}${c.deprecated ? " (deprecated)" : ""}`).join(", ");
 }
 
-/** Where an expression appears — decides whether $response/$statusCode are allowed. */
-type ExprContext = "request" | "response" | "workflow";
+/** Where an expression appears — decides whether $response/$statusCode/$derived/$steps are allowed. */
+type ExprContext = "request" | "response" | "workflow" | "derivation";
 
 export function compile(input: CompileInput): CompileOutput {
   const errors: string[] = [];
@@ -271,11 +273,33 @@ function compileWorkflow(
     stepOutputs.set(s.stepId, new Set(Object.keys(s.outputs ?? {})));
   }
 
+  const derivedRaw: Record<string, any> = wf?.["x-apicontext-derived-inputs"] ?? {};
+  const derivedKeys = new Set(Object.keys(derivedRaw));
   const checkExprs = (value: unknown, ctx: ExprContext, where: string, stepIndex?: number) => {
     for (const raw of collectExpressions(value)) {
-      checkExpression(raw, ctx, where, { inputNames, stepOrder, stepOutputs, stepIndex }, errors);
+      checkExpression(raw, ctx, where, { inputNames, derivedKeys, stepOrder, stepOutputs, stepIndex }, errors);
     }
   };
+
+  // Derived inputs (allowlisted registry; args may reference inputs only).
+  const derived: Record<string, TransformRef> = {};
+  for (const [key, ref] of Object.entries<any>(derivedRaw)) {
+    const where = `${at()}: x-apicontext-derived-inputs.${key}`;
+    if (!ID.test(key)) errors.push(`${where}: key must match ${ID}`);
+    const derivation = DERIVATIONS.get(ref?.name);
+    if (!derivation) {
+      errors.push(`${where}: unknown derivation "${ref?.name}" (allowed: ${[...DERIVATIONS.keys()].join(", ")})`);
+      continue;
+    }
+    const args = ref.args ?? {};
+    const allowedArgs = [...derivation.requiredArgs, ...(derivation.optionalArgs ?? [])];
+    for (const a of derivation.requiredArgs) if (!(a in args)) errors.push(`${where}: missing argument "${a}"`);
+    for (const a of Object.keys(args)) if (!allowedArgs.includes(a)) errors.push(`${where}: unknown argument "${a}"`);
+    for (const raw of collectExpressions(args)) {
+      checkExpression(raw, "derivation", where, { inputNames, derivedKeys: new Set(), stepOrder, stepOutputs }, errors);
+    }
+    derived[key] = { name: ref.name, args };
+  }
 
   const steps: ManifestStep[] = [];
   rawSteps.forEach((s, index) => {
@@ -338,6 +362,7 @@ function compileWorkflow(
       .filter(([name, p]) => !(inputs.required ?? []).includes(name) && p.default === undefined)
       .map(([name]) => name)
       .sort(),
+    derived,
     steps,
     outputs,
     transforms,
@@ -670,6 +695,7 @@ function checkExpression(
   where: string,
   scope: {
     inputNames: Set<string>;
+    derivedKeys: Set<string>;
     stepOrder: string[];
     stepOutputs: Map<string, Set<string>>;
     stepIndex?: number;
@@ -685,6 +711,12 @@ function checkExpression(
   }
   if ((e.root === "statusCode" || e.root === "responseBody") && ctx !== "response") {
     errors.push(`${where}: "${raw}" may only be used in success criteria and step outputs`);
+  }
+  if (ctx === "derivation" && e.root !== "inputs") {
+    errors.push(`${where}: "${raw}" — derived-input arguments may only reference $inputs`);
+  }
+  if (e.root === "derived" && !scope.derivedKeys.has(e.derivedKey!)) {
+    errors.push(`${where}: "${raw}" references undeclared derived input "${e.derivedKey}"`);
   }
   if (e.root === "inputs" && e.inputName !== undefined && !scope.inputNames.has(e.inputName)) {
     errors.push(`${where}: "${raw}" references undeclared input "${e.inputName}"`);

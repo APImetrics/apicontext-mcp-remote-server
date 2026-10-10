@@ -157,6 +157,8 @@ export interface ManifestWorkflow {
   /** Top-level inputs that are optional with no default. A request parameter or
    *  body field bound to exactly `$inputs.<name>` is omitted when it is absent. */
   optionalInputs: string[];
+  /** Allowlisted derivations run before steps; addressable as $derived.<key>. */
+  derived: Record<string, TransformRef>;
   steps: ManifestStep[];
   /** Workflow outputs: name → runtime expression. Become envelope.data. */
   outputs: Record<string, string>;

@@ -1,0 +1,109 @@
+arazzo: 1.0.1
+info:
+  title: APIcontext recent failures
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: recent_failures
+    summary: What is failing right now
+    description: >
+      Start here during an incident. Lists FAIL (and optionally WARNING)
+      results in the selected project for a time window, grouped by monitor:
+      counts, first/last seen, locations, HTTP codes and sample result ids.
+      Default window is the last 60 minutes; give lastMinutes or from/to
+      (UTC ISO 8601). Follow up with result_detail for evidence and
+      find_monitoring_resources for names and schedules. Read-only.
+      Requires select_project first.
+    inputs:
+      type: object
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+          format: date-time
+          description: "Window start, UTC ISO 8601 (inclusive). Give from+to, or lastMinutes instead."
+        to:
+          type: string
+          format: date-time
+          description: "Window end, UTC ISO 8601 (exclusive)."
+        lastMinutes:
+          type: integer
+          minimum: 1
+          maximum: 44640
+          description: "Relative window ending now, in minutes. Defaults to 60 when no window is given."
+        includeWarnings:
+          type: boolean
+          default: true
+          description: Include WARNING results as well as FAIL.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+          description: Maximum monitors to return (most failures first).
+    x-apicontext-derived-inputs:
+      window:
+        name: timeWindow
+        args:
+          from: $inputs.from
+          to: $inputs.to
+          lastMinutes: $inputs.lastMinutes
+          defaultLastMinutes: 60
+    steps:
+      - stepId: listFailures
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: FAIL }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      - stepId: listWarnings
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: WARNING }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+    x-apicontext-transforms:
+      failures:
+        name: summarizeFailures
+        args:
+          failures: $steps.listFailures.outputs.items
+          warnings: $steps.listWarnings.outputs.items
+          includeWarnings: $inputs.includeWarnings
+          limit: $inputs.limit
+          window: $derived.window
+
+    x-apicontext-lineage:
+      windowFrom: $derived.window.from
+      windowTo: $derived.window.to
+
+    x-apicontext-summary: "Failures from {$derived.window.from} to {$derived.window.to}."

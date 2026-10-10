@@ -11,18 +11,28 @@ workflows:
   - workflowId: api_performance_overview
     summary: API performance by monitor and location
     description: >
-      Aggregate API monitor performance in the selected project for a UTC
-      window, grouped by monitor and location: total, DNS, connect, TLS, TTFB
+      Aggregate API monitor performance in the selected project for a time
+      window (lastMinutes, or from/to in UTC ISO 8601), grouped by monitor and location: total, DNS, connect, TLS, TTFB
       and response times (mean, p50, p90, p95, p99), sample counts and
       availability. Optionally restrict to location ids. Read-only.
       Requires select_project first.
     inputs:
       type: object
       additionalProperties: false
-      required: [from, to]
       properties:
-        from: { type: string, format: date-time, description: "Window start, UTC ISO 8601 (inclusive), e.g. 2026-09-23T00:00:00Z." }
-        to: { type: string, format: date-time, description: "Window end, UTC ISO 8601 (exclusive)." }
+        from:
+          type: string
+          format: date-time
+          description: "Window start, UTC ISO 8601 (inclusive), e.g. 2026-10-10T08:00:00Z. Give from+to, or lastMinutes instead."
+        to:
+          type: string
+          format: date-time
+          description: "Window end, UTC ISO 8601 (exclusive), e.g. 2026-10-10T09:00:00Z."
+        lastMinutes:
+          type: integer
+          minimum: 1
+          maximum: 44640
+          description: "Relative window ending now, in minutes (e.g. 60 for the last hour). Alternative to from/to."
         locationIds:
           type: array
           minItems: 1
@@ -36,8 +46,8 @@ workflows:
         requestBody:
           contentType: application/json
           payload:
-            from: $inputs.from
-            to: $inputs.to
+            from: $derived.window.from
+            to: $derived.window.to
             metrics: [total, dns, connect, tls, ttfb, response]
             group_by: [monitor, location]
             locations: $inputs.locationIds
@@ -58,15 +68,22 @@ workflows:
         name: count
         args:
           items: $steps.queryPerformance.outputs.results
+    x-apicontext-derived-inputs:
+      window:
+        name: timeWindow
+        args:
+          from: $inputs.from
+          to: $inputs.to
+          lastMinutes: $inputs.lastMinutes
     x-apicontext-lineage:
-      windowFrom: $inputs.from
-      windowTo: $inputs.to
+      windowFrom: $derived.window.from
+      windowTo: $derived.window.to
 
   - workflowId: browser_performance_overview
     summary: Browser performance by monitor and location
     description: >
-      Aggregate browser monitor performance in the selected project for a UTC
-      window, grouped by monitor and location: Core Web Vitals (LCP, FCP, CLS,
+      Aggregate browser monitor performance in the selected project for a time
+      window (lastMinutes, or from/to in UTC ISO 8601), grouped by monitor and location: Core Web Vitals (LCP, FCP, CLS,
       FID), navigation timing (TTFB, DNS, TCP, TLS, request, response, DOM
       processing, DOMContentLoaded, load), resource count and page weight,
       with sample counts and availability. Optionally restrict to location ids.
@@ -74,10 +91,20 @@ workflows:
     inputs:
       type: object
       additionalProperties: false
-      required: [from, to]
       properties:
-        from: { type: string, format: date-time, description: "Window start, UTC ISO 8601 (inclusive)." }
-        to: { type: string, format: date-time, description: "Window end, UTC ISO 8601 (exclusive)." }
+        from:
+          type: string
+          format: date-time
+          description: "Window start, UTC ISO 8601 (inclusive), e.g. 2026-10-10T08:00:00Z. Give from+to, or lastMinutes instead."
+        to:
+          type: string
+          format: date-time
+          description: "Window end, UTC ISO 8601 (exclusive), e.g. 2026-10-10T09:00:00Z."
+        lastMinutes:
+          type: integer
+          minimum: 1
+          maximum: 44640
+          description: "Relative window ending now, in minutes (e.g. 60 for the last hour). Alternative to from/to."
         locationIds:
           type: array
           minItems: 1
@@ -91,8 +118,8 @@ workflows:
         requestBody:
           contentType: application/json
           payload:
-            from: $inputs.from
-            to: $inputs.to
+            from: $derived.window.from
+            to: $derived.window.to
             metrics: [lcp, fcp, cls, fid, ttfb, total, dns, tcp, tls, request, response, dom_processing, dom_content_loaded, load_event_end, resources_count, page_weight]
             group_by: [monitor, location]
             locations: $inputs.locationIds
@@ -113,15 +140,23 @@ workflows:
         name: count
         args:
           items: $steps.queryPerformance.outputs.results
+    x-apicontext-derived-inputs:
+      window:
+        name: timeWindow
+        args:
+          from: $inputs.from
+          to: $inputs.to
+          lastMinutes: $inputs.lastMinutes
     x-apicontext-lineage:
-      windowFrom: $inputs.from
-      windowTo: $inputs.to
+      windowFrom: $derived.window.from
+      windowTo: $derived.window.to
 
   - workflowId: regional_performance_evidence
     summary: Regional performance compared with a baseline location
     description: >
       Compare API and browser performance across two or more agent locations
-      for a UTC window, relative to a baseline location in the same set:
+      for a time window (lastMinutes, or from/to in UTC ISO 8601), relative to
+      a baseline location in the same set:
       per-metric values, deltas and percentage deltas at the chosen measure,
       availability deltas, sample counts and quality flags (low sample, no
       data, missing metric, zero baseline). Descriptive only — no statistical
@@ -129,10 +164,21 @@ workflows:
     inputs:
       type: object
       additionalProperties: false
-      required: [from, to, locationIds, baselineLocationId]
+      required: [locationIds, baselineLocationId]
       properties:
-        from: { type: string, format: date-time, description: "Window start, UTC ISO 8601 (inclusive)." }
-        to: { type: string, format: date-time, description: "Window end, UTC ISO 8601 (exclusive)." }
+        from:
+          type: string
+          format: date-time
+          description: "Window start, UTC ISO 8601 (inclusive), e.g. 2026-10-10T08:00:00Z. Give from+to, or lastMinutes instead."
+        to:
+          type: string
+          format: date-time
+          description: "Window end, UTC ISO 8601 (exclusive), e.g. 2026-10-10T09:00:00Z."
+        lastMinutes:
+          type: integer
+          minimum: 1
+          maximum: 44640
+          description: "Relative window ending now, in minutes (e.g. 60 for the last hour). Alternative to from/to."
         locationIds:
           type: array
           minItems: 2
@@ -161,8 +207,8 @@ workflows:
         requestBody:
           contentType: application/json
           payload:
-            from: $inputs.from
-            to: $inputs.to
+            from: $derived.window.from
+            to: $derived.window.to
             metrics: [total, dns, connect, tls, ttfb, response]
             group_by: [location]
             locations: $inputs.locationIds
@@ -175,8 +221,8 @@ workflows:
         requestBody:
           contentType: application/json
           payload:
-            from: $inputs.from
-            to: $inputs.to
+            from: $derived.window.from
+            to: $derived.window.to
             metrics: [lcp, fcp, cls, ttfb, total, resources_count, page_weight]
             group_by: [location]
             locations: $inputs.locationIds
@@ -194,8 +240,15 @@ workflows:
           locationIds: $inputs.locationIds
           measure: $inputs.measure
           minSamples: $inputs.minSamples
+    x-apicontext-derived-inputs:
+      window:
+        name: timeWindow
+        args:
+          from: $inputs.from
+          to: $inputs.to
+          lastMinutes: $inputs.lastMinutes
     x-apicontext-lineage:
       baselineLocationId: $inputs.baselineLocationId
-      windowFrom: $inputs.from
-      windowTo: $inputs.to
-    x-apicontext-summary: "Regional comparison against {$inputs.baselineLocationId} ({$inputs.measure}) from {$inputs.from} to {$inputs.to}. Descriptive only; no significance claimed."
+      windowFrom: $derived.window.from
+      windowTo: $derived.window.to
+    x-apicontext-summary: "Regional comparison against {$inputs.baselineLocationId} ({$inputs.measure}) from {$derived.window.from} to {$derived.window.to}. Descriptive only; no significance claimed."

@@ -23,6 +23,8 @@ export class ApiClient implements OperationInvoker {
   constructor(
     private readonly env: Env,
     private readonly tokens: TokenHolder,
+    /** Called after a successful upstream refresh so the session can persist the newest tokens. */
+    private readonly onRefresh?: (tokens: TokenHolder) => void,
   ) {}
 
   async invoke(req: OperationRequest): Promise<OperationResponse> {
@@ -73,6 +75,7 @@ export class ApiClient implements OperationInvoker {
     this.tokens.accessToken = t.access_token;
     this.tokens.refreshToken = t.refresh_token ?? this.tokens.refreshToken;
     this.tokens.expiresAt = Date.now() + t.expires_in * 1000;
+    this.onRefresh?.({ ...this.tokens });
     return this.tokens.accessToken;
   }
 }

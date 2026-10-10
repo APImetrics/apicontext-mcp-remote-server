@@ -4,6 +4,9 @@ import { inventorySummary } from "../src/arazzo/transforms/inventorySummary";
 import { toZod } from "../src/mcp/schema";
 import { findResources } from "../src/arazzo/transforms/findResources";
 import { summarizeRunOutcome } from "../src/arazzo/transforms/runOutcome";
+import { summarizeFailures } from "../src/arazzo/transforms/failures";
+import { summarizeResultDetail } from "../src/arazzo/transforms/resultDetail";
+import { DERIVATIONS } from "../src/arazzo/derived/registry";
 import { z } from "zod";
 
 const group = (locationId: string | null, sample_count: number, pass_count: number, metrics: Record<string, any>) => ({
@@ -165,5 +168,53 @@ describe("summarizeRunOutcome", () => {
     expect(summarizeRunOutcome({ resultId: "r", meta: { result_category: "slow", result: "OK" } })).toMatchObject({ passed: true, category: "SLOW" });
     expect(summarizeRunOutcome({ resultId: "r", meta: { result_category: "FAIL" } })).toMatchObject({ passed: false, result: null, locationId: null });
     expect(summarizeRunOutcome({ resultId: "r", meta: {} }).passed).toBeNull();
+  });
+});
+
+describe("timeWindow derivation", () => {
+  const now = () => new Date("2026-10-10T08:00:30.500Z");
+  const tw = DERIVATIONS.get("timeWindow")!;
+  it("resolves lastMinutes against the clock, floored to the second", () => {
+    expect(tw.derive({ lastMinutes: 60 }, { now })).toEqual({ from: "2026-10-10T07:00:30.000Z", to: "2026-10-10T08:00:30.000Z", minutes: 60 });
+  });
+  it("normalizes absolute windows and uses a declared default", () => {
+    expect(tw.derive({ from: "2026-10-01T00:00:00Z", to: "2026-10-02T00:00:00Z" }, { now })).toMatchObject({ minutes: 1440 });
+    expect(tw.derive({ defaultLastMinutes: 15 }, { now })).toMatchObject({ minutes: 15 });
+  });
+  it.each([
+    [{}, /time window is required/],
+    [{ lastMinutes: 5, from: "2026-10-01T00:00:00Z", to: "2026-10-02T00:00:00Z" }, /not both/],
+    [{ from: "2026-10-02T00:00:00Z", to: "2026-10-01T00:00:00Z" }, /earlier than/],
+    [{ from: "2026-10-01T00:00:00Z" }, /Both from and to/],
+    [{ from: "yesterday", to: "2026-10-02T00:00:00Z" }, /not a valid ISO 8601/],
+    [{ lastMinutes: 999999 }, /at most/],
+    [{ from: "2026-01-01T00:00:00Z", to: "2026-03-01T00:00:00Z" }, /at most 31 days/],
+  ])("rejects %j", (args, expected) => {
+    expect(() => tw.derive(args as any, { now })).toThrow(expected);
+  });
+});
+
+describe("summarizeFailures", () => {
+  it("handles empty input", () => {
+    const r = summarizeFailures({ failures: [], warnings: [], window: { minutes: 60 } });
+    expect(r.totals).toEqual({ fail: 0, warning: 0, monitorsAffected: 0, locationsAffected: 0 });
+    expect(r.note).toMatch(/No failing results/);
+  });
+  it("orders by failures and respects limit", () => {
+    const f = (call: string, id: string) => ({ id, meta: { call_id: call, location_id: "l1", start_time: "t", result_category: "FAIL" } });
+    const r = summarizeFailures({ failures: [f("a", "1"), f("b", "2"), f("b", "3")], warnings: [], limit: 1 });
+    expect(r.monitors.map((m) => m.callId)).toEqual(["b"]);
+    expect(r.truncated).toBe(true);
+  });
+});
+
+describe("summarizeResultDetail", () => {
+  it("bounds and redacts messages", () => {
+    const long = "x".repeat(500);
+    const d = summarizeResultDetail({ result: { id: "r", meta: {}, messages: [long, "api_key=abc", ...Array(10).fill("m")] } });
+    expect(d.messages).toHaveLength(5);
+    expect(d.messages[0].length).toBe(201);
+    expect(d.messages).not.toContain("api_key=abc");
+    expect(d.passed).toBeNull();
   });
 });

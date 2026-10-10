@@ -100,6 +100,8 @@ handled the failure. Error codes: `PROJECT_NOT_SELECTED`, `INVALID_INPUT`,
 - **Workflow tools** (one per manifest entry; all project-scoped):
   | Tool | Kind | What it does |
   |---|---|---|
+  | `recent_failures` | read | **start here in an incident** — FAIL/WARNING results in a window grouped by monitor: counts, locations, HTTP codes, sample result ids (default last 60 min) |
+  | `result_detail` | read | evidence for one result: category, HTTP code, timing breakdown, location, bounded messages — never bodies/headers |
   | `find_monitoring_resources` | read | name/URL/tag/type/ids → ids with schedule and workflow membership; at least one filter required |
   | `project_inventory` | read | paginated monitors, workflows, schedules, agents + `summary` counts |
   | `brand_market_monitoring_setup` | read | `configurationPlan` — an action manifest (see below). **A plan, not configuration.** |
@@ -124,7 +126,7 @@ Supported Arazzo subset:
 - `onSuccess` with `end`/`goto` and `onFailure` with `end`/`goto`/`retry`;
 - step outputs and workflow outputs.
 
-Expressions: `$inputs` (whole input object), `$inputs.x`,
+Expressions: `$inputs` (whole input object), `$inputs.x`, `$derived.k.f`,
 `$steps.id.outputs.y`, `$statusCode`, `$response.body#/ptr`, and `{$…}`
 templates. A body field or query/header parameter bound to exactly
 `$inputs.x` is omitted when `x` is optional and absent; every other
@@ -145,6 +147,7 @@ APIcontext extensions (anything else starting with `x-` is rejected):
 | Key | Purpose |
 |---|---|
 | `x-apicontext-transforms` | `{key: {name, args}}` — allowlisted transforms (`src/arazzo/transforms/registry.ts`): `count`, `inventorySummary`, `normalizePerformanceGroups`, `buildRegionalEvidence`, `planMonitoringConfiguration`, `summarizeRunOutcome`, `findResources`. No code in YAML. |
+| `x-apicontext-derived-inputs` | `{key: {name, args}}` — allowlisted derivations (`src/arazzo/derived/registry.ts`) run after input validation and before any step, using the execution clock; results are `$derived.<key>`. Today: `timeWindow` (from/to **or** `lastMinutes`, optional `defaultLastMinutes`) so agents never do date arithmetic. Args may reference `$inputs` only. |
 | `x-apicontext-pagination` (step) | `{itemsPointer, nextCursorPointer, morePointer?, cursorParameter, maxPages, maxItems}` — GET only; pages are merged so step outputs see every item; repeated cursors, malformed or failed pages, and exceeded caps fail the run. |
 | `x-apicontext-lineage` | `{name: expr}` → `lineage.sourceIds` |
 | `x-apicontext-summary` | `{$…}` template for `summary` |
@@ -224,6 +227,32 @@ Input = the same desired state as `brand_market_monitoring_setup` **plus**
 
 Limits: 200 requests, 90 s total, 20 s per request. Operators still confirm
 before the client calls this tool (it is annotated destructive).
+
+## Connector listing checklist
+
+Protocol-level requirements are met: every tool has a `title` and
+`readOnlyHint`/`destructiveHint` (asserted by a test), OAuth 2.0 with DCR and
+CIMD, HTTPS only. The server advertises `title`, `websiteUrl` and an icon
+(`/icon.svg`) in its MCP implementation info.
+
+Before submitting to the Claude Connectors Directory, fill in:
+
+| Field | Value / status |
+|---|---|
+| Name | APIcontext |
+| Tagline (≤55 chars) | *Monitoring evidence and setup for APIs and web journeys* |
+| Description (≤2,000 chars) | Draft from the Tool surface section above |
+| Categories | Developer tools · Monitoring / Observability |
+| Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apicontext.com`) |
+| Privacy policy | `/privacy` is a **placeholder** — replace with the published policy URL |
+| Support contact | support@apicontext.com (confirm) |
+| Icon | `/icon.svg` placeholder — replace with the brand mark (PNG 256×256 recommended) |
+| Screenshots | recent_failures → result_detail → run_and_collect flow |
+
+Operational notes for review: refreshed Auth0 tokens are persisted in the
+session's Durable Object, so refresh-token rotation can be enabled; nothing is
+deleted by any tool; `apply_monitoring_plan` is the only configuration write
+and requires a reviewed `planHash`.
 
 ## Develop & deploy
 

@@ -15,23 +15,29 @@ workflows:
       tool). Fetch the API monitor's configuration and its aggregated performance
       (mean, p50, p90, p95, p99 per metric, with pass counts) for a time window
       in the selected project. Use for questions like "how healthy has monitor X
-      been over the last day?". Requires select_project first. `from` and `to`
-      are UTC ISO 8601 timestamps.
+      been over the last day?". Give a window as lastMinutes (e.g. 60) or as
+      from/to UTC ISO 8601 timestamps. Requires select_project first.
     inputs:
       type: object
-      required: [monitorId, from, to]
+      additionalProperties: false
+      required: [monitorId]
       properties:
         monitorId:
           type: string
-          description: The API monitor id.
+          description: The API monitor id (from find_monitoring_resources or recent_failures).
         from:
           type: string
           format: date-time
-          description: Window start, UTC ISO 8601 (inclusive), e.g. 2026-09-23T00:00:00Z.
+          description: "Window start, UTC ISO 8601 (inclusive), e.g. 2026-10-10T08:00:00Z. Give from+to, or lastMinutes instead."
         to:
           type: string
           format: date-time
-          description: Window end, UTC ISO 8601 (exclusive), e.g. 2026-09-24T00:00:00Z.
+          description: "Window end, UTC ISO 8601 (exclusive), e.g. 2026-10-10T09:00:00Z."
+        lastMinutes:
+          type: integer
+          minimum: 1
+          maximum: 44640
+          description: "Relative window ending now, in minutes (e.g. 60 for the last hour). Alternative to from/to."
     steps:
       - stepId: getMonitor
         description: Read the monitor record.
@@ -55,8 +61,8 @@ workflows:
         requestBody:
           contentType: application/json
           payload:
-            from: $inputs.from
-            to: $inputs.to
+            from: $derived.window.from
+            to: $derived.window.to
         successCriteria:
           - condition: $statusCode == 200
         outputs:
@@ -79,9 +85,17 @@ workflows:
           results: $steps.getPerformance.outputs.results
           kind: api
 
+    x-apicontext-derived-inputs:
+      window:
+        name: timeWindow
+        args:
+          from: $inputs.from
+          to: $inputs.to
+          lastMinutes: $inputs.lastMinutes
+
     x-apicontext-lineage:
       monitorId: $inputs.monitorId
-      windowFrom: $inputs.from
-      windowTo: $inputs.to
+      windowFrom: $derived.window.from
+      windowTo: $derived.window.to
 
-    x-apicontext-summary: "Monitor {$inputs.monitorId}: performance from {$inputs.from} to {$inputs.to}."
+    x-apicontext-summary: "Monitor {$inputs.monitorId}: performance from {$derived.window.from} to {$derived.window.to}."

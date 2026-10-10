@@ -33,7 +33,9 @@ export interface ResourceMatch {
 export function findResources(args: Record<string, unknown>) {
   const filters = (args.filters ?? {}) as Filters;
   if (!filters.query && !filters.url && !filters.tag && !filters.ids?.length && !filters.type) {
-    throw new TransformInputError("findResources: give at least one of query, url, tag, type or ids");
+    throw new TransformInputError(
+      "Provide at least one filter: query (name substring), url, tag, type (api|www|mcp|workflow|schedule), or ids. To see what exists, call project_inventory or recent_failures first.",
+    );
   }
   const monitors = normalizeMonitors(args.monitors);
   const workflows = normalizeWorkflows(args.workflows);

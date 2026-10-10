@@ -12,8 +12,8 @@ workflows:
     summary: Find monitors, workflows and schedules by name, URL, tag or id
     description: >
       Look up resources in the selected project without listing the whole
-      inventory. Filter by a name substring, a URL, a tag, a resource type or
-      specific ids; at least one filter is required. Each match includes its
+      inventory. Give at least one filter: query (name substring), url
+      (monitor target), tag, type (api | www | mcp | workflow | schedule), or ids. Each match includes its
       id, the schedules it belongs to, and (for monitors) the workflows that
       include it. Use this to get the ids other tools need. Read-only.
       Requires select_project first.

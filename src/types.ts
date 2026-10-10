@@ -42,4 +42,6 @@ export interface SessionState {
   /** Currently selected APImetrics project id (Apimetrics-Project-Id header). */
   projectId?: string;
   projectName?: string;
+  /** Newest upstream tokens after a refresh, so a Durable Object restart keeps the session alive. */
+  tokens?: { accessToken: string; refreshToken?: string; expiresAt: number };
 }

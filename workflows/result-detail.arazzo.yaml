@@ -1,0 +1,49 @@
+arazzo: 1.0.1
+info:
+  title: APIcontext result detail
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: result_detail
+    summary: Evidence for one monitor result
+    description: >
+      Explain a single result: pass/fail category, HTTP code, timing breakdown
+      (DNS, TCP, TLS handshake, upload, processing, download, total), the
+      location and agent that ran it, and any bounded error messages. Use it
+      on a sampleResultId from recent_failures, or to check a pending
+      run_and_collect result later. Request/response bodies, headers and
+      certificates are never returned. Read-only. Requires select_project
+      first.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [resultId]
+      properties:
+        resultId:
+          type: string
+          minLength: 1
+          description: The result id (from recent_failures or run_and_collect).
+    steps:
+      - stepId: getResult
+        operationId: get-result
+        parameters:
+          - { name: result_key_str, in: path, value: $inputs.resultId }
+          - { name: mode, in: query, value: full }
+          - { name: header_style, in: query, value: mapping }
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          result: $response.body
+
+    x-apicontext-transforms:
+      detail:
+        name: summarizeResultDetail
+        args:
+          result: $steps.getResult.outputs.result
+
+    x-apicontext-lineage:
+      resultId: $inputs.resultId

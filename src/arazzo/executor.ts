@@ -2,6 +2,7 @@ import { Validator } from "@cfworker/json-schema";
 import { TransportError, WorkflowError, sanitizeDetail } from "./errors";
 import { evaluateCondition, isAbsentOptionalInput, resolveStrict, type ExpressionScope } from "./expressions";
 import { TRANSFORMS, TransformInputError } from "./transforms/registry";
+import { DERIVATIONS, DerivationInputError } from "./derived/registry";
 import type {
   EnvelopeWarning,
   ExecutionContext,
@@ -127,7 +128,16 @@ export async function executeWorkflow(
     }
 
     const inputs = validateInputs(wf.inputs, rawInputs);
-    const scope: ExpressionScope = { inputs, steps: {} };
+    const scope: ExpressionScope = { inputs, derived: {}, steps: {} };
+    for (const [key, ref] of Object.entries(wf.derived ?? {})) {
+      const args = resolveStrict(ref.args, scope, { field: `x-apicontext-derived-inputs.${key}` }, optional) as Record<string, unknown>;
+      try {
+        scope.derived![key] = DERIVATIONS.get(ref.name)!.derive(args, { now: ctx.now });
+      } catch (e) {
+        if (e instanceof DerivationInputError) throw new WorkflowError("INVALID_INPUT", e.message);
+        throw e;
+      }
+    }
     const byId = new Map(wf.steps.map((s) => [s.stepId, s]));
     let current: ManifestStep | undefined = wf.steps[0];
 

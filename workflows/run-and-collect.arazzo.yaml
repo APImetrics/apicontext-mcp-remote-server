@@ -14,9 +14,10 @@ workflows:
       Trigger an on-demand run of a monitor in the selected project (optionally
       from one agent location) and wait for the result. Returns whether it
       passed, the result category (PASS, SLOW, WARNING or FAIL), the location
-      that ran it and the result id. This starts a real run of the monitor. It
-      waits up to about 60 seconds for the result; if the run has not completed
-      by then it fails with RETRY_LIMIT and the result id can be checked later.
+      that ran it and the result id. This starts a real run of the monitor.
+      Typically completes in 10–40 seconds and waits up to about 60; if it
+      times out or fails with RETRY_LIMIT, call result_detail with the
+      returned resultId to check later.
       Requires select_project first.
     inputs:
       type: object

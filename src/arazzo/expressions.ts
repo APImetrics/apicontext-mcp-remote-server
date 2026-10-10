@@ -5,6 +5,7 @@
  * Supported:
  *   $inputs                                  (the whole validated input object)
  *   $inputs.<name>[.<field>…][#/json/pointer]
+ *   $derived.<key>[.<field>…][#/json/pointer]   (x-apicontext-derived-inputs)
  *   $steps.<stepId>.outputs.<name>[.<field>…][#/json/pointer]
  *   $statusCode
  *   $response.body[#/json/pointer]
@@ -14,12 +15,13 @@
  */
 import { WorkflowError } from "./errors";
 
-export type ExpressionRoot = "inputs" | "steps" | "statusCode" | "responseBody";
+export type ExpressionRoot = "inputs" | "derived" | "steps" | "statusCode" | "responseBody";
 
 export interface ParsedExpression {
   raw: string;
   root: ExpressionRoot;
   inputName?: string;
+  derivedKey?: string;
   stepId?: string;
   outputName?: string;
   /** Extra dotted fields after the input/output name. */
@@ -46,6 +48,9 @@ export function parseExpression(raw: string): ParsedExpression {
   switch (parts[0]) {
     case "inputs":
       return { raw, root: "inputs", inputName: parts[1], path: parts.slice(2), pointer };
+    case "derived":
+      if (!parts[1]) throw new ExpressionSyntaxError(`"${raw}": expected $derived.<key>`);
+      return { raw, root: "derived", derivedKey: parts[1], path: parts.slice(2), pointer };
     case "steps":
       if (!parts[1] || parts[2] !== "outputs" || !parts[3]) {
         throw new ExpressionSyntaxError(`"${raw}": expected $steps.<stepId>.outputs.<name>`);
@@ -118,6 +123,7 @@ function parseLiteral(token: string): unknown {
 
 export interface ExpressionScope {
   inputs: Record<string, unknown>;
+  derived?: Record<string, unknown>;
   steps: Record<string, Record<string, unknown>>;
   response?: { statusCode: number; body: unknown };
 }
@@ -129,6 +135,9 @@ export function evaluate(raw: string, scope: ExpressionScope): unknown {
   switch (e.root) {
     case "inputs":
       value = e.inputName === undefined ? scope.inputs : walk(scope.inputs[e.inputName], e.path);
+      break;
+    case "derived":
+      value = walk(scope.derived?.[e.derivedKey!], e.path);
       break;
     case "steps":
       value = walk(scope.steps[e.stepId!]?.[e.outputName!], e.path);

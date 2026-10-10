@@ -12,7 +12,9 @@ workflows:
     summary: Brand market monitoring setup (plan only — does not configure)
     description: >
       Produces a plan for an operator to review and apply. It does not configure
-      monitoring. Given a brand, markets with already-verified https journey
+      monitoring. Use only to design or review a brand's market monitoring
+      layout. Not for incidents or performance triage — use recent_failures,
+      monitor_health or regional_performance_evidence for that. Given a brand, markets with already-verified https journey
       URLs, and frequencies, it reads the selected project's inventory and
       returns an ordered action manifest (data.configurationPlan): paired
       HTTP/browser monitors per journey, one HTTP-only workflow per market,

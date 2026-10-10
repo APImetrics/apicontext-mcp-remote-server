@@ -9,6 +9,8 @@ import { buildRegionalEvidence, normalizePerformanceGroups } from "./performance
 import { planMonitoringConfiguration } from "./planner/planMonitoringConfiguration";
 import { summarizeRunOutcome } from "./runOutcome";
 import { findResources } from "./findResources";
+import { summarizeFailures } from "./failures";
+import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
 
 export { TransformInputError };
@@ -72,6 +74,19 @@ const all: Transform[] = [
     description: "Filter inventory by name/url/tag/type/ids with schedule and workflow membership.",
     requiredArgs: ["monitors", "workflows", "schedules", "filters"],
     apply: (a) => findResources(a),
+  },
+  {
+    name: "summarizeFailures",
+    description: "Group FAIL/WARNING results by monitor with counts, locations, HTTP codes and samples.",
+    requiredArgs: ["failures", "warnings"],
+    optionalArgs: ["includeWarnings", "limit", "window"],
+    apply: (a) => summarizeFailures(a),
+  },
+  {
+    name: "summarizeResultDetail",
+    description: "Whitelisted evidence from a get-result?mode=full response.",
+    requiredArgs: ["result"],
+    apply: (a) => summarizeResultDetail(a),
   },
 ];
 

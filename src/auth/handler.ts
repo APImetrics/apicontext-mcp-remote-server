@@ -95,7 +95,31 @@ authApp.get("/callback", async (c) => {
 
 // Basic landing page (helps humans who open the host directly).
 authApp.get("/", (c) =>
-  c.text("APIcontext MCP server (QC). Connect an MCP client to /mcp."),
+  c.text("APIcontext MCP server (QC). Connect an MCP client to /mcp. Privacy: /privacy"),
 );
+
+// Connector icon referenced from the MCP server metadata.
+authApp.get("/icon.svg", (c) =>
+  c.body(ICON_SVG, 200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400" }),
+);
+
+// Privacy notice for the connector listing. Replace with the published policy.
+authApp.get("/privacy", (c) => c.html(PRIVACY_HTML));
+
+const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <rect width="256" height="256" rx="48" fill="#0f172a"/>
+  <text x="128" y="156" font-family="Inter, Helvetica, Arial, sans-serif" font-size="96" font-weight="700" fill="#38bdf8" text-anchor="middle">AC</text>
+</svg>`;
+
+const PRIVACY_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>APIcontext MCP — Privacy</title>
+<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#0f172a}</style></head>
+<body><h1>APIcontext MCP server — privacy notice</h1>
+<p><strong>Placeholder — replace with the published APIcontext privacy policy before listing.</strong></p>
+<ul>
+<li>Sign-in uses your existing APIcontext account via Auth0. The server stores an encrypted session grant (identity and access tokens) in Cloudflare KV and Durable Object storage for the lifetime of your connection.</li>
+<li>Tool calls read monitoring data from your selected APIcontext project on your behalf. Request and response bodies of monitored endpoints are never returned to the AI client.</li>
+<li>Structured logs record workflow, step, operation, status and timing — never credentials or payloads.</li>
+<li>Contact: support@apicontext.com</li>
+</ul></body></html>`;
 
 export default authApp;

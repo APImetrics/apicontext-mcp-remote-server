@@ -36,6 +36,7 @@ function workflow(partial: Partial<ManifestWorkflow>): ManifestWorkflow {
     workflowVersion: "1.0.0+abc",
     inputs: { type: "object", properties: {} },
     optionalInputs: [],
+    derived: {},
     steps: [],
     outputs: {},
     transforms: {},

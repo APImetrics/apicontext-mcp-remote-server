@@ -49,7 +49,9 @@ describe("compile — repository workflows", () => {
       "find_monitoring_resources",
       "monitor_health",
       "project_inventory",
+      "recent_failures",
       "regional_performance_evidence",
+      "result_detail",
       "run_and_collect",
     ]);
     const writes = new Set(["run_and_collect"]);
@@ -81,9 +83,13 @@ describe("compile — repository workflows", () => {
   it("records optional inputs so absent ones can be omitted", () => {
     const { manifest } = compile({ specText, readOnlyAllowlist: allowlist, documents });
     const api = manifest.workflows.find((w) => w.workflowId === "api_performance_overview")!;
-    expect(api.optionalInputs).toEqual(["locationIds"]);
+    expect(api.optionalInputs).toEqual(["from", "lastMinutes", "locationIds", "to"]);
+    expect(api.derived.window).toEqual({
+      name: "timeWindow",
+      args: { from: "$inputs.from", to: "$inputs.to", lastMinutes: "$inputs.lastMinutes" },
+    });
     const regional = manifest.workflows.find((w) => w.workflowId === "regional_performance_evidence")!;
-    expect(regional.optionalInputs).toEqual([]); // measure/minSamples have defaults
+    expect(regional.optionalInputs).toEqual(["from", "lastMinutes", "to"]); // measure/minSamples have defaults
   });
 
   it("compiles monitor_health into a read-only, two-step tool", () => {
@@ -236,6 +242,35 @@ describe("compile — recursive input schemas and pagination", () => {
     ["above the page ceiling", LIST(GOOD_PAG.replace("maxPages: 5", "maxPages: 500")), /maxPages must be an integer from 1 to 50/],
     ["with a bad pointer", LIST(GOOD_PAG.replace("itemsPointer: /data", "itemsPointer: data")), /itemsPointer must be a JSON pointer/],
   ])("rejects pagination %s", (_n, yaml, expected) => {
+    const errors = errorsFor(yaml);
+    expect(errors.some((e) => expected.test(e)), errors.join("\n")).toBe(true);
+  });
+});
+
+describe("compile — derived inputs", () => {
+  const withDerived = (block: string, stepValue = "$derived.window.from") =>
+    `  - workflowId: w
+    summary: W
+    inputs: { type: object, properties: { id: { type: string }, lastMinutes: { type: integer } } }
+${block}    steps:
+      - stepId: s1
+        operationId: get-monitor
+        parameters: [{ name: monitor_id, in: path, value: ${stepValue} }]
+`;
+  const GOOD = `    x-apicontext-derived-inputs:
+      window: { name: timeWindow, args: { lastMinutes: $inputs.lastMinutes } }
+`;
+
+  it("accepts a valid derivation and lets steps reference it", () => {
+    expect(errorsFor(withDerived(GOOD))).toEqual([]);
+  });
+
+  it.each([
+    ["an unknown derivation", withDerived(`    x-apicontext-derived-inputs:\n      window: { name: nowPlusEval, args: {} }\n`), /unknown derivation "nowPlusEval"/],
+    ["an undeclared derived key", withDerived(GOOD, "$derived.nope.from"), /references undeclared derived input "nope"/],
+    ["a derivation arg that is not an input", withDerived(`    x-apicontext-derived-inputs:\n      window: { name: timeWindow, args: { lastMinutes: $steps.s1.outputs.x } }\n`), /may only reference \$inputs/],
+    ["an unknown derivation argument", withDerived(`    x-apicontext-derived-inputs:\n      window: { name: timeWindow, args: { minutes: 5 } }\n`), /unknown argument "minutes"/],
+  ])("rejects %s", (_n, yaml, expected) => {
     const errors = errorsFor(yaml);
     expect(errors.some((e) => expected.test(e)), errors.join("\n")).toBe(true);
   });
