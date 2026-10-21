@@ -272,6 +272,32 @@ npx wrangler secret put COOKIE_ENCRYPTION_KEY    # openssl rand -hex 32
 claude mcp add --transport http apicontext-qc https://mcp-qc.apicontext.com/mcp
 ```
 
+### Hosting on Google Cloud Run
+
+An alternative host for QC, on Google Cloud Run behind a load balancer on `mcp-qc.apicontext.com`, with the DNS
+record in Cloudflare added by hand. `terraform/` builds the hosting (secrets, service account, the service, the load
+balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases the code to it with
+`gcloud run deploy --source .` using the `Dockerfile`.
+
+```bash
+# Once: the state bucket (commands in terraform/versions.tf), then the hosting
+cd terraform && terraform init
+TF_VAR_auth0_client_secret='…' terraform apply
+terraform output dns_record      # add this A record in Cloudflare, DNS only (grey cloud)
+
+# Each release (tests first; nothing is released if one fails)
+./deploy.sh --check              # what would be released, and to where
+./deploy.sh
+```
+
+**The code does not run there yet.** This server is a Cloudflare Worker: sessions are Durable Objects, OAuth grants
+and pending logins live in KV, and the OAuth provider imports `cloudflare:workers`. Cloud Run needs a Node entry
+point, `src/server.ts` bundled to `dist/server.js` by an `npm run build:server` script and listening on `$PORT`,
+with a store for grants and sessions in place of KV and Durable Objects. `deploy.sh` refuses to release until
+`src/server.ts` exists, so the service answers with Google's placeholder image until then. The same name is also
+mapped to the Worker as a Cloudflare custom domain in `wrangler.jsonc`; that mapping has to go before Cloudflare will
+accept the A record.
+
 `npm run pull:spec` refreshes the pinned OpenAPI snapshot. Rebuild afterwards:
 the compiler re-validates every workflow against the new spec.
 
