@@ -1,7 +1,7 @@
 /**
  * Types for the Arazzo execution layer.
  *
- * This layer knows nothing about OAuth, MCP or Durable Objects. It consumes a
+ * This layer knows nothing about OAuth, MCP or sessions. It consumes a
  * compiled manifest (produced at build time) and talks to the API only through
  * the OperationInvoker interface, which the transport layer implements.
  */

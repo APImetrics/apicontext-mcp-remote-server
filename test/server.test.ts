@@ -1,0 +1,248 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { Server } from "node:http";
+import { createHash } from "node:crypto";
+import { createApp } from "../src/server";
+import { createMemoryStore } from "../src/store/memory";
+import type { Config } from "../src/config";
+
+/**
+ * Drives the real Express app over HTTP: dynamic client registration, the
+ * authorization redirect to Auth0, the callback (Auth0 faked at the fetch
+ * boundary), the PKCE token exchange, refresh-token rotation, and an MCP
+ * session on /mcp with the issued bearer token.
+ */
+const realFetch = globalThis.fetch;
+let server: Server;
+let base: string;
+const config = {
+  AUTH0_DOMAIN: "qc-auth.example",
+  AUTH0_CLIENT_ID: "cid",
+  AUTH0_CLIENT_SECRET: "csecret",
+  AUTH0_AUDIENCE: "https://api.example",
+  API_BASE_URL: "https://api.example",
+  MCP_SERVER_HOST: "http://localhost",
+  GRANT_ENCRYPTION_KEY: "ab".repeat(32),
+  port: 0,
+  store: "memory",
+  firestoreDatabase: "(default)",
+  trustProxyHops: 0,
+} satisfies Omit<Config, "MCP_SERVER_HOST"> & { MCP_SERVER_HOST: string };
+
+const auth0Calls: URLSearchParams[] = [];
+
+beforeAll(async () => {
+  // Fake Auth0 (token + userinfo); everything else goes to the real network (our own server).
+  vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url.startsWith("https://qc-auth.example/oauth/token")) {
+      const body = new URLSearchParams(init!.body as string);
+      auth0Calls.push(body);
+      return new Response(
+        JSON.stringify({ access_token: "upstream-access", refresh_token: "upstream-refresh", expires_in: 3600, token_type: "Bearer" }),
+        { headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.startsWith("https://qc-auth.example/userinfo")) {
+      return new Response(JSON.stringify({ sub: "auth0|u1", email: "u1@example.com", name: "User One" }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.startsWith("https://api.example/")) {
+      expect((init!.headers as Record<string, string>).authorization).toBe("Bearer upstream-access");
+      return new Response(JSON.stringify({ projects: [{ access_level: "owner", project: { id: "p1", name: "Project One" } }] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return realFetch(input as string, init);
+  });
+
+  await new Promise<void>((resolve) => {
+    server = createApp({ ...config, MCP_SERVER_HOST: "http://localhost" }, createMemoryStore()).listen(0, () => {
+      const port = (server.address() as { port: number }).port;
+      base = `http://localhost:${port}`;
+      resolve();
+    });
+  });
+});
+
+afterAll(async () => {
+  vi.unstubAllGlobals();
+  await new Promise((r) => server.close(r));
+});
+
+const noRedirect = { redirect: "manual" as const };
+const b64url = (b: Buffer) => b.toString("base64url");
+const json = async (r: Response): Promise<any> => r.json();
+
+describe("OAuth 2.1 authorization server", () => {
+  let clientId: string;
+  let accessToken: string;
+  let refreshToken: string;
+
+  it("publishes authorization-server and protected-resource metadata", async () => {
+    const as = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
+    expect(as).toMatchObject({
+      issuer: "http://localhost/",
+      authorization_endpoint: "http://localhost/authorize",
+      token_endpoint: "http://localhost/token",
+      registration_endpoint: "http://localhost/register",
+      code_challenge_methods_supported: ["S256"],
+    });
+    const rs = await json(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`));
+    expect(rs).toMatchObject({ resource: "http://localhost/mcp", authorization_servers: ["http://localhost/"] });
+  });
+
+  it("registers a public client dynamically", async () => {
+    const res = await fetch(`${base}/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: ["http://localhost:9999/cb"], token_endpoint_auth_method: "none", client_name: "test" }),
+    });
+    expect(res.status).toBe(201);
+    const info = await json(res);
+    clientId = info.client_id;
+    expect(clientId).toBeTruthy();
+    expect(info.client_secret).toBeUndefined();
+  });
+
+  it("runs the login through Auth0 and issues tokens with PKCE", async () => {
+    const verifier = b64url(Buffer.from("v".repeat(48)));
+    const challenge = b64url(createHash("sha256").update(verifier).digest());
+    const authorize = new URL(`${base}/authorize`);
+    authorize.search = new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: "http://localhost:9999/cb",
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "client-state",
+      resource: "http://localhost/mcp",
+    }).toString();
+
+    const toAuth0 = await fetch(authorize, noRedirect);
+    expect(toAuth0.status).toBe(302);
+    const auth0Url = new URL(toAuth0.headers.get("location")!);
+    expect(auth0Url.origin).toBe("https://qc-auth.example");
+    expect(auth0Url.searchParams.get("redirect_uri")).toBe("http://localhost/callback");
+    expect(auth0Url.searchParams.get("audience")).toBe("https://api.example");
+    const state = auth0Url.searchParams.get("state")!;
+
+    const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, noRedirect);
+    expect(back.status).toBe(302);
+    const clientRedirect = new URL(back.headers.get("location")!);
+    expect(clientRedirect.origin + clientRedirect.pathname).toBe("http://localhost:9999/cb");
+    expect(clientRedirect.searchParams.get("state")).toBe("client-state");
+    const code = clientRedirect.searchParams.get("code")!;
+    expect(code).toBeTruthy();
+    expect(auth0Calls[0].get("grant_type")).toBe("authorization_code");
+    expect(auth0Calls[0].get("code_verifier")).toBeTruthy();
+
+    // A wrong verifier is refused…
+    const bad = await fetch(`${base}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: "wrong", redirect_uri: "http://localhost:9999/cb" }),
+    });
+    expect(bad.status).toBe(400);
+    expect((await json(bad)).error).toBe("invalid_grant");
+
+    // …the right one gets tokens, once.
+    const tokenRes = await fetch(`${base}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: "http://localhost:9999/cb", resource: "http://localhost/mcp" }),
+    });
+    expect(tokenRes.status).toBe(200);
+    const tokens = await json(tokenRes);
+    expect(tokens).toMatchObject({ token_type: "bearer", expires_in: 3600 });
+    accessToken = tokens.access_token;
+    refreshToken = tokens.refresh_token;
+    expect(accessToken).not.toContain("upstream");
+
+    const replay = await fetch(`${base}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier }),
+    });
+    expect(replay.status).toBe(400);
+  });
+
+  it("rejects a token for another resource", async () => {
+    const res = await fetch(`${base}/token`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken, resource: "https://other.example/mcp" }),
+    });
+    expect(res.status).toBe(400);
+    expect((await json(res)).error).toBe("invalid_target");
+  });
+
+  it("serves an MCP session with the bearer token, remembering the project on the grant", async () => {
+    const init = (token: string, body: unknown, sessionId?: string) =>
+      fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          ...(sessionId ? { "mcp-session-id": sessionId } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+
+    const unauth = await init("nope", initialize);
+    expect(unauth.status).toBe(401);
+    expect(unauth.headers.get("www-authenticate")).toContain("resource_metadata=\"http://localhost/.well-known/oauth-protected-resource/mcp\"");
+
+    const first = await init(accessToken, initialize);
+    expect(first.status).toBe(200);
+    const sessionId = first.headers.get("mcp-session-id")!;
+    expect(sessionId).toBeTruthy();
+    const call = (id: number, name: string, args: Record<string, unknown> = {}) =>
+      init(accessToken, { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }, sessionId).then(parseResult);
+
+    expect(await call(2, "whoami")).toMatchObject({ userId: "auth0|u1", email: "u1@example.com", project: null });
+    expect(await call(3, "select_project", { projectId: "p1" })).toMatch(/Active project: Project One/);
+
+    // A new session on the same grant (as after a restart) starts with the project already selected.
+    const second = await init(accessToken, initialize);
+    const sessionId2 = second.headers.get("mcp-session-id")!;
+    const who = await init(accessToken, { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "whoami", arguments: {} } }, sessionId2).then(parseResult);
+    expect(who).toMatchObject({ project: { projectId: "p1", name: "Project One" } });
+
+    const gone = await init(accessToken, initialize, "no-such-session");
+    expect(gone.status).toBe(404);
+  });
+
+  it("rotates refresh tokens and keeps the old one from being reused", async () => {
+    const refresh = (token: string) =>
+      fetch(`${base}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }),
+      });
+    const res = await refresh(refreshToken);
+    expect(res.status).toBe(200);
+    const tokens = await json(res);
+    expect(tokens.refresh_token).not.toBe(refreshToken);
+    expect(tokens.access_token).not.toBe(accessToken);
+    expect((await refresh(refreshToken)).status).toBe(400);
+    expect((await refresh(tokens.refresh_token)).status).toBe(200);
+  });
+});
+
+/** Streamable HTTP answers a tools/call with either JSON or one SSE event; return the first text content. */
+async function parseResult(res: Response): Promise<any> {
+  expect(res.status).toBe(200);
+  const text = await res.text();
+  const json = res.headers.get("content-type")?.includes("text/event-stream")
+    ? text.split("\n").filter((l) => l.startsWith("data:")).map((l) => JSON.parse(l.slice(5)))[0]
+    : JSON.parse(text);
+  const content = json.result.content[0].text;
+  try {
+    return JSON.parse(content);
+  } catch {
+    return content;
+  }
+}

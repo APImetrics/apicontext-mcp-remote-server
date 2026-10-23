@@ -1,10 +1,9 @@
 # The hosted copy of the MCP server on Google Cloud Run. See README.md § Hosting on Google Cloud Run.
-# Only the code and the workflow sources go in: never .dev.vars, node_modules or the local wrangler state
-# (.gcloudignore and .dockerignore keep them out; secrets come from Google's Secret Manager at run time).
+# Only the code and the workflow sources go in: never .env, node_modules or dist (.gcloudignore and .dockerignore
+# keep them out; secrets come from Google's Secret Manager at run time).
 #
-# Runs the Node build of the server: `npm run build:server` must bundle src/server.ts into dist/server.js, listening
-# on $PORT. Both are added by the Node port; today the code only runs on Cloudflare Workers and this build fails at
-# that step, which deploy.sh checks for before it starts.
+# `npm run build:server` bundles src/server.ts into dist/server.js (packages stay external, so node_modules ships
+# with it); the server listens on $PORT.
 FROM node:24-slim AS build
 WORKDIR /app
 ENV NODE_ENV=development

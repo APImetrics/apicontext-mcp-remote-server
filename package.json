@@ -2,40 +2,33 @@
   "name": "apicontext-mcp-remote-server",
   "version": "0.1.0",
   "private": true,
-  "description": "Remote MCP server over the APImetrics/APIcontext API, with Auth0-backed login and Arazzo-defined outcome tools.",
+  "description": "Remote MCP server over the APImetrics/APIcontext API, with Auth0-backed login and Arazzo-defined outcome tools. Runs on Node (Google Cloud Run) with Firestore for grants and sessions.",
   "type": "module",
   "scripts": {
     "pull:spec": "tsx scripts/pull-spec.ts",
     "build:workflows": "tsx scripts/build-workflows.ts",
-    "predeploy": "npm run build:workflows",
-    "deploy": "wrangler deploy",
-    "dev": "npm run build:workflows && wrangler dev",
-    "start": "npm run dev",
+    "build:server": "esbuild src/server.ts --bundle --packages=external --platform=node --target=node24 --format=esm --outfile=dist/server.js",
+    "build": "npm run build:workflows && npm run build:server",
+    "dev": "npm run build:workflows && tsx watch src/server.ts",
+    "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "cf-typegen": "wrangler types"
+    "deploy": "./deploy.sh"
   },
   "dependencies": {
     "@cfworker/json-schema": "^4.1.1",
-    "@cloudflare/workers-oauth-provider": "^0.10.4",
+    "@google-cloud/firestore": "^9.3.1",
     "@modelcontextprotocol/sdk": "1.30.0",
-    "agents": "^0.24.0",
-    "hono": "^4.13.9",
+    "express": "^5.3.0",
     "zod": "^4.1.0"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20260921.1",
+    "@types/express": "^5.0.6",
     "@types/node": "^22.20.4",
+    "esbuild": "^0.28.2",
     "tsx": "^4.19.2",
     "typescript": "^5.9.2",
     "vitest": "^2.1.9",
-    "wrangler": "^4.37.0",
     "yaml": "^2.9.1"
-  },
-  "allowScripts": {
-    "esbuild@0.28.2": true,
-    "esbuild@0.21.5": true,
-    "esbuild@0.28.1": true,
-    "workerd@1.20260921.1": true
   }
 }

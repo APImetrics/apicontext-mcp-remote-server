@@ -1,28 +1,22 @@
-import type { DurableObjectNamespace, KVNamespace } from "@cloudflare/workers-types";
-import type { OAuthHelpers } from "@cloudflare/workers-oauth-provider";
-
-/** Bindings and vars available to the Worker (see wrangler.jsonc). */
+/** Settings the server reads from the environment (see src/config.ts). */
 export interface Env {
-  OAUTH_PROVIDER: OAuthHelpers;
-  OAUTH_KV: KVNamespace;
-  MCP_OBJECT: DurableObjectNamespace;
-
-  // vars
   AUTH0_DOMAIN: string;
   AUTH0_CLIENT_ID: string;
   AUTH0_AUDIENCE: string;
   API_BASE_URL: string;
+  /** Public origin of this server, e.g. https://mcp-qc.apicontext.com. OAuth issuer and redirect URIs are built from it. */
   MCP_SERVER_HOST: string;
 
   // secrets
   AUTH0_CLIENT_SECRET: string;
-  COOKIE_ENCRYPTION_KEY: string;
+  /** 32 random bytes as hex; encrypts the upstream Auth0 tokens stored with each grant. */
+  GRANT_ENCRYPTION_KEY: string;
 }
 
 /**
- * Per-grant context carried by the OAuth provider and exposed to the MCP agent
- * as `this.props`. The upstream Auth0 tokens live here, encrypted at rest by
- * the OAuth provider — MCP clients never see them.
+ * Per-grant context: the signed-in user and the upstream Auth0 tokens. Stored
+ * encrypted at rest (src/auth/crypto.ts) and never shown to MCP clients, which
+ * only ever hold this server's own tokens.
  */
 export interface Props {
   userId: string;
@@ -37,11 +31,13 @@ export interface Props {
   [key: string]: unknown;
 }
 
-/** Durable Object state for a single MCP session. */
-export interface SessionState {
+/**
+ * What a grant remembers between MCP sessions: the selected project, and the
+ * newest upstream tokens after a refresh (so a rotated refresh token is never
+ * reused by a later session on the same grant).
+ */
+export interface GrantState {
   /** Currently selected APImetrics project id (Apimetrics-Project-Id header). */
   projectId?: string;
   projectName?: string;
-  /** Newest upstream tokens after a refresh, so a Durable Object restart keeps the session alive. */
-  tokens?: { accessToken: string; refreshToken?: string; expiresAt: number };
 }

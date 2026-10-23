@@ -12,7 +12,7 @@
  *    the resource back; failures optionally trigger compensation.
  *
  * This layer knows the manifest contract and the OperationInvoker. It knows
- * nothing about MCP, Durable Objects or OAuth.
+ * nothing about MCP, sessions or OAuth.
  */
 import { executeWorkflow } from "../arazzo/executor";
 import { TransportError, WorkflowError, sanitizeDetail } from "../arazzo/errors";

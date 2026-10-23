@@ -10,7 +10,7 @@ build time against a pinned OpenAPI snapshot.
 > operations in the pinned OpenAPI document produces a correctly described MCP
 > tool that executes against APIcontext **without workflow-specific TypeScript**.
 
-First target: **QC** at `https://mcp-qc.apicontext.com`.
+First target: **QC** at `https://mcp-qc.apimetrics.io`.
 
 ## Architecture — four separated layers
 
@@ -19,9 +19,9 @@ First target: **QC** at `https://mcp-qc.apicontext.com`.
 | OAuth + MCP-session auth | `src/index.ts`, `src/auth/` | Auth0, OAuth provider, grant props |
 | APIcontext transport | `src/api/client.ts` | Bearer token, `Apimetrics-Project-Id`, timeouts, size caps |
 | Arazzo execution | `src/arazzo/` | the manifest and an `OperationInvoker` interface — nothing else |
-| MCP registration/presentation | `src/mcp/` | MCP SDK, Durable Object session, envelope rendering |
+| MCP registration/presentation | `src/mcp/` | MCP SDK, one session per grant, envelope rendering |
 
-The executor never sees OAuth, MCP or Durable Objects; the transport never
+The executor never sees OAuth, MCP or sessions; the transport never
 knows which workflow is running.
 
 ## Build time: compile, don't interpret
@@ -250,34 +250,50 @@ Before submitting to the Claude Connectors Directory, fill in:
 | Screenshots | recent_failures → result_detail → run_and_collect flow |
 
 Operational notes for review: refreshed Auth0 tokens are persisted in the
-session's Durable Object, so refresh-token rotation can be enabled; nothing is
+grant in Firestore, so refresh-token rotation can be enabled; nothing is
 deleted by any tool; `apply_monitoring_plan` is the only configuration write
 and requires a reviewed `planHash`.
 
 ## Develop & deploy
 
+The server is a Node application (Express, the MCP SDK's OAuth router and
+streamable HTTP transport) hosted on Google Cloud Run behind
+`mcp-qc.apicontext.com`, with OAuth clients, grants, tokens and the selected
+project in Firestore (`src/store/`). It is its own OAuth 2.1 authorization
+server for MCP clients (dynamic registration, PKCE, opaque tokens, refresh
+rotation) and delegates the login itself to Auth0 (`src/auth/`).
+
 ```bash
 npm install
 npm run build:workflows && npm run typecheck && npm test
 
-# Local server (needs .dev.vars with AUTH0_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY,
-# MCP_SERVER_HOST=http://localhost:8787; the Auth0 app allows localhost:8787/callback)
+# Local server on http://localhost:8787 with everything in memory (cp .env.example .env and fill it in;
+# the Auth0 app must allow http://localhost:8787/callback)
 npm run dev
 
-# Deploy to QC (needs `wrangler login` or CLOUDFLARE_API_TOKEN)
-npm run deploy
-npx wrangler secret put AUTH0_CLIENT_SECRET
-npx wrangler secret put COOKIE_ENCRYPTION_KEY    # openssl rand -hex 32
+# Hosting (once): see § Hosting on Google Cloud Run. Each release:
+./deploy.sh
 
-claude mcp add --transport http apicontext-qc https://mcp-qc.apicontext.com/mcp
+claude mcp add --transport http apimetrics-qc https://mcp-qc.apimetrics.io/mcp
 ```
+
+Settings come from the environment (`src/config.ts`): `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_AUDIENCE`,
+`API_BASE_URL`, `MCP_SERVER_HOST`, the secrets `AUTH0_CLIENT_SECRET` and `GRANT_ENCRYPTION_KEY` (32 bytes as hex,
+encrypts the stored Auth0 tokens), and optionally `SESSION_STORE` (`firestore`, or `memory` for local work),
+`FIRESTORE_DATABASE`, `PORT` and `TRUST_PROXY_HOPS`.
+
+What a grant stores: the user's identity and Auth0 tokens (encrypted), the scopes, and the selected project. Access
+tokens last an hour, refresh tokens and grants 30 days from last use, authorization codes and pending logins five
+minutes; every record carries an expiry and Firestore's TTL policies remove it. Live MCP sessions are kept in the
+process, so the service runs as one copy; a client whose session is gone after a restart gets 404 and
+re-initializes, with its project still selected because that lives on the grant.
 
 ### Hosting on Google Cloud Run
 
-An alternative host for QC, on Google Cloud Run behind a load balancer on `mcp-qc.apicontext.com`, with the DNS
-record in Cloudflare added by hand. `terraform/` builds the hosting (secrets, service account, the service, the load
-balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases the code to it with
-`gcloud run deploy --source .` using the `Dockerfile`.
+`terraform/` builds the hosting (secrets, service account, Firestore database and TTL policies, the Cloud Run
+service, the load balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases
+the code to it with `gcloud run deploy --source .` using the `Dockerfile`. The DNS record is added by hand in
+Cloudflare.
 
 ```bash
 # Once: the state bucket (commands in terraform/versions.tf), then the hosting
@@ -285,18 +301,10 @@ cd terraform && terraform init
 TF_VAR_auth0_client_secret='…' terraform apply
 terraform output dns_record      # add this A record in Cloudflare, DNS only (grey cloud)
 
-# Each release (tests first; nothing is released if one fails)
+# Each release (typecheck and tests first; nothing is released if one fails)
 ./deploy.sh --check              # what would be released, and to where
 ./deploy.sh
 ```
-
-**The code does not run there yet.** This server is a Cloudflare Worker: sessions are Durable Objects, OAuth grants
-and pending logins live in KV, and the OAuth provider imports `cloudflare:workers`. Cloud Run needs a Node entry
-point, `src/server.ts` bundled to `dist/server.js` by an `npm run build:server` script and listening on `$PORT`,
-with a store for grants and sessions in place of KV and Durable Objects. `deploy.sh` refuses to release until
-`src/server.ts` exists, so the service answers with Google's placeholder image until then. The same name is also
-mapped to the Worker as a Cloudflare custom domain in `wrangler.jsonc`; that mapping has to go before Cloudflare will
-accept the A record.
 
 `npm run pull:spec` refreshes the pinned OpenAPI snapshot. Rebuild afterwards:
 the compiler re-validates every workflow against the new spec.

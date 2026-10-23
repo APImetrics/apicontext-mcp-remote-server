@@ -1,0 +1,83 @@
+import { Firestore, Timestamp, type DocumentData } from "@google-cloud/firestore";
+import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { ClientStore, GrantRecord, GrantStore, KeyedStore, Store } from "./types";
+
+/**
+ * Firestore (Native mode) store. One collection per record type; `expiresAt`
+ * is written as a Timestamp field named `expireAt` so a Firestore TTL policy
+ * on that field (terraform/main.tf) deletes expired documents. Reads still
+ * check expiry themselves: TTL deletion runs within about a day, not at once.
+ */
+export const COLLECTIONS = {
+  clients: "oauth_clients",
+  pendingLogins: "oauth_pending_logins",
+  authCodes: "oauth_auth_codes",
+  tokens: "oauth_tokens",
+  grants: "oauth_grants",
+} as const;
+
+const TTL_FIELD = "expireAt";
+
+export function createFirestoreStore(opts: { databaseId: string; projectId?: string }): Store {
+  const db = new Firestore({ databaseId: opts.databaseId, projectId: opts.projectId, ignoreUndefinedProperties: true });
+
+  const clientsCol = db.collection(COLLECTIONS.clients);
+  const clients: ClientStore = {
+    async get(id) {
+      const snap = await clientsCol.doc(id).get();
+      const data = snap.data();
+      if (!data || expired(data)) return undefined;
+      const { [TTL_FIELD]: _ttl, ...client } = data;
+      return client as OAuthClientInformationFull;
+    },
+    async put(client, expiresAt) {
+      // Clients registered without expiry (client_secret_expires_at 0) get a far-future TTL rather than none.
+      await clientsCol.doc(client.client_id).set({ ...client, [TTL_FIELD]: ttl(expiresAt || Date.now() + TEN_YEARS_MS) });
+    },
+  };
+
+  const grantsCol = db.collection(COLLECTIONS.grants);
+  const grants: GrantStore = {
+    ...keyed<GrantRecord>(db, COLLECTIONS.grants),
+    async update(id, patch) {
+      const ref = grantsCol.doc(id);
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return;
+        const data: DocumentData = { ...patch };
+        if (patch.expiresAt !== undefined) data[TTL_FIELD] = ttl(patch.expiresAt);
+        tx.set(ref, data, { merge: true });
+      });
+    },
+  };
+
+  return {
+    clients,
+    pendingLogins: keyed(db, COLLECTIONS.pendingLogins),
+    authCodes: keyed(db, COLLECTIONS.authCodes),
+    tokens: keyed(db, COLLECTIONS.tokens),
+    grants,
+  };
+}
+
+const TEN_YEARS_MS = 10 * 365 * 24 * 3600 * 1000;
+const ttl = (epochMs: number) => Timestamp.fromMillis(epochMs);
+const expired = (data: DocumentData) => typeof data.expiresAt === "number" && data.expiresAt <= Date.now();
+
+function keyed<T extends { expiresAt: number }>(db: Firestore, name: string): KeyedStore<T> {
+  const col = db.collection(name);
+  return {
+    async get(id) {
+      const data = (await col.doc(id).get()).data();
+      if (!data || expired(data)) return undefined;
+      const { [TTL_FIELD]: _ttl, ...value } = data;
+      return value as T;
+    },
+    async put(id, value) {
+      await col.doc(id).set({ ...value, [TTL_FIELD]: ttl(value.expiresAt) });
+    },
+    async delete(id) {
+      await col.doc(id).delete();
+    },
+  };
+}

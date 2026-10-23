@@ -1,0 +1,52 @@
+import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { ClientStore, GrantRecord, GrantStore, KeyedStore, Store } from "./types";
+
+/** In-memory store for tests and local development. Forgets everything on restart. */
+export function createMemoryStore(now: () => number = Date.now): Store {
+  const clients = new Map<string, { client: OAuthClientInformationFull; expiresAt: number }>();
+  const clientStore: ClientStore = {
+    async get(id) {
+      const c = clients.get(id);
+      if (!c) return undefined;
+      if (c.expiresAt && c.expiresAt <= now()) {
+        clients.delete(id);
+        return undefined;
+      }
+      return c.client;
+    },
+    async put(client, expiresAt) {
+      clients.set(client.client_id, { client, expiresAt });
+    },
+  };
+
+  const grants = keyed<GrantRecord>(now);
+  const grantStore: GrantStore = {
+    ...grants,
+    async update(id, patch) {
+      const g = await grants.get(id);
+      if (g) await grants.put(id, { ...g, ...patch });
+    },
+  };
+
+  return { clients: clientStore, pendingLogins: keyed(now), authCodes: keyed(now), tokens: keyed(now), grants: grantStore };
+}
+
+function keyed<T extends { expiresAt: number }>(now: () => number): KeyedStore<T> {
+  const m = new Map<string, T>();
+  return {
+    async get(id) {
+      const v = m.get(id);
+      if (v && v.expiresAt <= now()) {
+        m.delete(id);
+        return undefined;
+      }
+      return v;
+    },
+    async put(id, value) {
+      m.set(id, value);
+    },
+    async delete(id) {
+      m.delete(id);
+    },
+  };
+}
