@@ -4,7 +4,7 @@
 #   ./deploy.sh            # build and release; the previous version stays available for a one-click roll-back
 #   ./deploy.sh --check    # only show what would be released, and to where
 #
-# The hosting itself (secrets, the service's settings, the load balancer on mcp-qc.apicontext.com) is built by
+# The hosting itself (secrets, the service's settings, the load balancer on mcp-qc.apimetrics.io) is built by
 # Terraform in ./terraform and is not touched here: this script only builds the code and points the service at the
 # new build. Everything else on the service (secrets, scaling, who may call it) stays exactly as Terraform set it.
 #

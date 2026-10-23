@@ -243,7 +243,7 @@ Before submitting to the Claude Connectors Directory, fill in:
 | Tagline (≤55 chars) | *Monitoring evidence and setup for APIs and web journeys* |
 | Description (≤2,000 chars) | Draft from the Tool surface section above |
 | Categories | Developer tools · Monitoring / Observability |
-| Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apicontext.com`) |
+| Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apimetrics.io`) |
 | Privacy policy | `/privacy` is a **placeholder** — replace with the published policy URL |
 | Support contact | support@apicontext.com (confirm) |
 | Icon | `/icon.svg` placeholder — replace with the brand mark (PNG 256×256 recommended) |
@@ -258,7 +258,7 @@ and requires a reviewed `planHash`.
 
 The server is a Node application (Express, the MCP SDK's OAuth router and
 streamable HTTP transport) hosted on Google Cloud Run behind
-`mcp-qc.apicontext.com`, with OAuth clients, grants, tokens and the selected
+`mcp-qc.apimetrics.io`, with OAuth clients, grants, tokens and the selected
 project in Firestore (`src/store/`). It is its own OAuth 2.1 authorization
 server for MCP clients (dynamic registration, PKCE, opaque tokens, refresh
 rotation) and delegates the login itself to Auth0 (`src/auth/`).

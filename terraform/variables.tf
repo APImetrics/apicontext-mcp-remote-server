@@ -16,7 +16,7 @@ variable "service_name" {
 }
 
 variable "domain" {
-  description = "The public host name of the MCP server, e.g. mcp-qc.apicontext.com. A global HTTPS load balancer with a Google-managed certificate answers on it; the DNS A record is added by hand in Cloudflare (DNS only, grey cloud) from the dns_record output. MCP_SERVER_HOST is derived from it."
+  description = "The public host name of the MCP server, e.g. mcp-qc.apimetrics.io. A global HTTPS load balancer with a Google-managed certificate answers on it; the DNS A record is added by hand in Cloudflare (DNS only, grey cloud) from the dns_record output. MCP_SERVER_HOST is derived from it."
   type        = string
 }
 

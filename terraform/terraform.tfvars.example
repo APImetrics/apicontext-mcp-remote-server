@@ -3,7 +3,7 @@
 
 project_id = "apimetrics-qc"         # must exist, with billing linked
 region     = "europe-west2"          # London
-domain     = "mcp-qc.apicontext.com" # DNS in Cloudflare, added by hand from `terraform output dns_record`
+domain     = "mcp-qc.apimetrics.io" # DNS in Cloudflare, added by hand from `terraform output dns_record`
 
 # Who may release new versions with deploy.sh
 deployers = [

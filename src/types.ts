@@ -4,7 +4,7 @@ export interface Env {
   AUTH0_CLIENT_ID: string;
   AUTH0_AUDIENCE: string;
   API_BASE_URL: string;
-  /** Public origin of this server, e.g. https://mcp-qc.apicontext.com. OAuth issuer and redirect URIs are built from it. */
+  /** Public origin of this server, e.g. https://mcp-qc.apimetrics.io. OAuth issuer and redirect URIs are built from it. */
   MCP_SERVER_HOST: string;
 
   // secrets

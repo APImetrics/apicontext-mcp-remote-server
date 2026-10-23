@@ -1,7 +1,7 @@
 # Hosting for the APIcontext MCP server (QC)
 
 Terraform for everything the MCP server needs on Google Cloud: Secret Manager, the service account, a Firestore
-database, the Cloud Run service, the global HTTPS load balancer on `mcp-qc.apicontext.com`, and who may release.
+database, the Cloud Run service, the global HTTPS load balancer on `mcp-qc.apimetrics.io`, and who may release.
 Copied from the pattern in `contxt-compliance-dashboard/terraform` with Firestore in place of Cloud SQL and no Google
 sign-in (see below). The notes for the
 person deploying are in `../README.md` § Hosting on Google Cloud Run; this file is the engineer's notes.
@@ -50,9 +50,10 @@ terraform output dns_record                      # then add that A record in Clo
   to the address, so the Cloudflare record must be DNS only; if proxying through Cloudflare is ever wanted, switch
   the certificate to Certificate Manager with a DNS authorization. The certificate stays `PROVISIONING` until the
   record exists, typically for up to an hour after.
-- **The old Worker holds the same name.** The Cloudflare Worker this server replaced is still deployed with
-  `mcp-qc.apicontext.com` as its custom domain. Cloudflare will not let an A record be added for a name a Worker
-  custom domain owns, so remove that custom domain in the Cloudflare dashboard before adding the record.
+- **The old Worker is still deployed** at `mcp-qc.apicontext.com`, its Cloudflare custom domain. That is a different
+  name from `var.domain`, so it does not block the A record; remove the Worker in the Cloudflare dashboard once nothing
+  connects to it. (Cloudflare will not let an A record be added for a name a Worker custom domain owns, so do not
+  reuse that name for this service without removing the custom domain first.)
 - **Timeouts.** The service's request timeout is 3600 s, Cloud Run's maximum, because streamable HTTP MCP holds a
   response open for a tool call or an event stream. The backend service keeps its default timeout.
 - **The images repository** `cloud-run-source-deploy` (where `gcloud run deploy --source` pushes) already exists in
