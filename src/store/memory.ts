@@ -48,5 +48,11 @@ function keyed<T extends { expiresAt: number }>(now: () => number): KeyedStore<T
     async delete(id) {
       m.delete(id);
     },
+    async consume(id) {
+      // No await between the read and the delete, so nothing else can read in between.
+      const v = m.get(id);
+      m.delete(id);
+      return v && v.expiresAt > now() ? v : undefined;
+    },
   };
 }

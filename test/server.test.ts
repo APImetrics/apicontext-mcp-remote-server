@@ -3,6 +3,7 @@ import type { Server } from "node:http";
 import { createHash } from "node:crypto";
 import { createApp } from "../src/server";
 import { createMemoryStore } from "../src/store/memory";
+import type { Store } from "../src/store/types";
 import type { Config } from "../src/config";
 
 /**
@@ -10,6 +11,10 @@ import type { Config } from "../src/config";
  * authorization redirect to Auth0, the callback (Auth0 faked at the fetch
  * boundary), the PKCE token exchange, refresh-token rotation, and an MCP
  * session on /mcp with the issued bearer token.
+ *
+ * The store is the memory store with a few milliseconds added to every call,
+ * so that concurrent requests interleave at the store the way they do against
+ * Firestore and the single-use tests exercise a real race.
  */
 const realFetch = globalThis.fetch;
 let server: Server;
@@ -57,7 +62,7 @@ beforeAll(async () => {
   });
 
   await new Promise<void>((resolve) => {
-    server = createApp({ ...config, MCP_SERVER_HOST: "http://localhost" }, createMemoryStore()).listen(0, () => {
+    server = createApp({ ...config, MCP_SERVER_HOST: "http://localhost" }, withLatency(createMemoryStore())).listen(0, () => {
       const port = (server.address() as { port: number }).port;
       base = `http://localhost:${port}`;
       resolve();
@@ -74,10 +79,51 @@ const noRedirect = { redirect: "manual" as const };
 const b64url = (b: Buffer) => b.toString("base64url");
 const json = async (r: Response): Promise<any> => r.json();
 
+const STORE_LATENCY_MS = 5;
+function withLatency(store: Store): Store {
+  const wrap = <T extends object>(o: T): T =>
+    new Proxy(o, {
+      get(target, key) {
+        const v = Reflect.get(target, key);
+        if (typeof v !== "function") return v;
+        return async (...args: unknown[]) => {
+          await new Promise((r) => setTimeout(r, STORE_LATENCY_MS));
+          return v.apply(target, args);
+        };
+      },
+    });
+  return { clients: wrap(store.clients), pendingLogins: wrap(store.pendingLogins), authCodes: wrap(store.authCodes), tokens: wrap(store.tokens), grants: wrap(store.grants) };
+}
+
+/** Run the login for a registered public client; returns what the token endpoint needs. */
+async function login(clientId: string): Promise<{ code: string; verifier: string }> {
+  const verifier = b64url(Buffer.from(`${Math.random()}`.repeat(4)));
+  const challenge = b64url(createHash("sha256").update(verifier).digest());
+  const authorize = new URL(`${base}/authorize`);
+  authorize.search = new URLSearchParams({
+    response_type: "code",
+    client_id: clientId,
+    redirect_uri: "http://localhost:9999/cb",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+  }).toString();
+  const state = new URL((await fetch(authorize, noRedirect)).headers.get("location")!).searchParams.get("state")!;
+  const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, noRedirect);
+  return { code: new URL(back.headers.get("location")!).searchParams.get("code")!, verifier };
+}
+
+const exchange = (clientId: string, code: string, verifier: string) =>
+  fetch(`${base}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: "http://localhost:9999/cb" }),
+  });
+
 describe("OAuth 2.1 authorization server", () => {
   let clientId: string;
   let accessToken: string;
   let refreshToken: string;
+  let sessionId: string;
 
   it("publishes authorization-server and protected-resource metadata", async () => {
     const as = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
@@ -167,6 +213,12 @@ describe("OAuth 2.1 authorization server", () => {
     expect(replay.status).toBe(400);
   });
 
+  it("issues tokens to exactly one of two concurrent exchanges of the same code", async () => {
+    const { code, verifier } = await login(clientId);
+    const results = await Promise.all([exchange(clientId, code, verifier), exchange(clientId, code, verifier)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
+  });
+
   it("rejects a token for another resource", async () => {
     const res = await fetch(`${base}/token`, {
       method: "POST",
@@ -197,7 +249,7 @@ describe("OAuth 2.1 authorization server", () => {
 
     const first = await init(accessToken, initialize);
     expect(first.status).toBe(200);
-    const sessionId = first.headers.get("mcp-session-id")!;
+    sessionId = first.headers.get("mcp-session-id")!;
     expect(sessionId).toBeTruthy();
     const call = (id: number, name: string, args: Record<string, unknown> = {}) =>
       init(accessToken, { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }, sessionId).then(parseResult);
@@ -215,6 +267,20 @@ describe("OAuth 2.1 authorization server", () => {
     expect(gone.status).toBe(404);
   });
 
+  it("does not let another grant use a session id", async () => {
+    // A second login by the same client makes a second grant with its own tokens.
+    const { code, verifier } = await login(clientId);
+    const other = (await json(await exchange(clientId, code, verifier))).access_token;
+    const call = (token: string) =>
+      fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, "mcp-session-id": sessionId },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "whoami", arguments: {} } }),
+      });
+    expect((await call(other)).status).toBe(404);
+    expect((await call(accessToken)).status).toBe(200);
+  });
+
   it("rotates refresh tokens and keeps the old one from being reused", async () => {
     const refresh = (token: string) =>
       fetch(`${base}/token`, {
@@ -228,7 +294,20 @@ describe("OAuth 2.1 authorization server", () => {
     expect(tokens.refresh_token).not.toBe(refreshToken);
     expect(tokens.access_token).not.toBe(accessToken);
     expect((await refresh(refreshToken)).status).toBe(400);
-    expect((await refresh(tokens.refresh_token)).status).toBe(200);
+    const again = await refresh(tokens.refresh_token);
+    expect(again.status).toBe(200);
+    refreshToken = (await json(again)).refresh_token;
+  });
+
+  it("issues a successor to exactly one of two concurrent uses of a refresh token", async () => {
+    const refresh = () =>
+      fetch(`${base}/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken }),
+      });
+    const results = await Promise.all([refresh(), refresh()]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
   });
 });
 

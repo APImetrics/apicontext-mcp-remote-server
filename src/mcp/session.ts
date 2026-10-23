@@ -15,7 +15,34 @@ export interface CoreSession {
   readonly user: { userId: string; email?: string; name?: string };
   getProjectId(): string | undefined;
   getProjectName(): string | undefined;
-  setProject(projectId: string, projectName?: string): void;
+  /** Resolves once the selection is saved on the grant; rejects, leaving the selection unchanged, if it cannot be. */
+  setProject(projectId: string, projectName?: string): Promise<void>;
+}
+
+/**
+ * The upstream token holders of the grants with live sessions in this process,
+ * one per grant. Sessions on the same grant share a holder, so a refresh by
+ * one is seen by the others and only one refresh runs at a time (ApiClient).
+ */
+export class GrantTokenRegistry {
+  private readonly holders = new Map<string, TokenHolder>();
+
+  /** The holder for a grant, created from (or, if the stored tokens are newer, updated with) the grant's props. */
+  acquire(grantId: string, props: Props): TokenHolder {
+    const stored = { accessToken: props.accessToken, refreshToken: props.refreshToken, expiresAt: props.expiresAt };
+    const holder = this.holders.get(grantId);
+    if (!holder) {
+      this.holders.set(grantId, stored);
+      return stored;
+    }
+    if (stored.expiresAt > holder.expiresAt) Object.assign(holder, stored, { unsaved: false });
+    return holder;
+  }
+
+  /** Forget a grant's holder; called when its last session in this process is gone. */
+  release(grantId: string): void {
+    this.holders.delete(grantId);
+  }
 }
 
 /**
@@ -35,6 +62,7 @@ export class McpSession implements CoreSession {
     private readonly grantId: string,
     grant: GrantRecord,
     private readonly props: Props,
+    tokens: TokenHolder,
   ) {
     this.state = { ...grant.state };
     this.server = new McpServer({
@@ -45,11 +73,14 @@ export class McpSession implements CoreSession {
       icons: [{ src: `${env.MCP_SERVER_HOST}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] }],
     });
 
-    const tokens: TokenHolder = { accessToken: props.accessToken, refreshToken: props.refreshToken, expiresAt: props.expiresAt };
-    const api = new ApiClient(env, tokens, (t) => {
-      void provider
-        .saveProps(grantId, { ...props, accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt })
-        .catch((e) => console.error(JSON.stringify({ event: "persist_tokens_failed", message: String(e) })));
+    const api = new ApiClient(env, tokens, {
+      persist: (t) => provider.saveProps(grantId, { ...props, accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt }),
+      reload: async () => {
+        const loaded = await provider.loadGrant(grantId);
+        if (!loaded) return undefined;
+        const { accessToken, refreshToken, expiresAt } = loaded.props;
+        return { accessToken, refreshToken, expiresAt };
+      },
     });
     registerCoreTools(this.server, this, api);
     registerWorkflowTools(this.server, this, api);
@@ -69,10 +100,9 @@ export class McpSession implements CoreSession {
     return this.state.projectName;
   }
 
-  setProject(projectId: string, projectName?: string): void {
-    this.state = { ...this.state, projectId, projectName };
-    void this.provider
-      .saveState(this.grantId, this.state)
-      .catch((e) => console.error(JSON.stringify({ event: "persist_state_failed", message: String(e) })));
+  async setProject(projectId: string, projectName?: string): Promise<void> {
+    const state = { ...this.state, projectId, projectName };
+    await this.provider.saveState(this.grantId, state);
+    this.state = state;
   }
 }

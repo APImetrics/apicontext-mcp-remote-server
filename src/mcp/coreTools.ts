@@ -85,7 +85,7 @@ export function registerCoreTools(server: McpServer, agent: CoreSession, api: Ap
       try {
         const match = (await listProjects()).find((p) => p.projectId === projectId);
         if (!match) return text(`Project "${projectId}" was not found or is not accessible. Call list_projects.`, true);
-        agent.setProject(match.projectId, match.name);
+        await agent.setProject(match.projectId, match.name);
         return text(`Active project: ${match.name ?? match.projectId} (${match.projectId}).`);
       } catch (e) {
         return failure(e);

@@ -6,7 +6,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { loadConfig, type Config } from "./config";
 import { ApimOAuthProvider } from "./auth/provider";
 import { authRouter } from "./auth/handler";
-import { McpSession } from "./mcp/session";
+import { GrantTokenRegistry, McpSession } from "./mcp/session";
 import type { Store } from "./store/types";
 import { createMemoryStore } from "./store/memory";
 import { createFirestoreStore } from "./store/firestore";
@@ -37,20 +37,46 @@ export function createApp(config: Config, store: Store): express.Express {
   );
   app.use(authRouter(provider));
 
-  const sessions = new Map<string, { transport: StreamableHTTPServerTransport; session: McpSession; lastSeen: number }>();
+  interface LiveSession {
+    transport: StreamableHTTPServerTransport;
+    session: McpSession;
+    /** The grant whose token opened the session; only that grant's tokens may use it. */
+    grantId: string;
+    lastSeen: number;
+  }
+  const sessions = new Map<string, LiveSession>();
+  const tokenRegistry = new GrantTokenRegistry();
+  const drop = (id: string): void => {
+    const s = sessions.get(id);
+    if (!s) return;
+    sessions.delete(id);
+    for (const other of sessions.values()) if (other.grantId === s.grantId) return;
+    tokenRegistry.release(s.grantId);
+  };
+  const notFound = (res: Response): void => {
+    res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null });
+  };
+
   const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });
 
   app.all("/mcp", express.json({ limit: "4mb" }), bearer, async (req: Request, res: Response) => {
+    const grantId = req.auth?.extra?.grantId;
     const sessionId = req.header("mcp-session-id");
     const existing = sessionId ? sessions.get(sessionId) : undefined;
     if (existing) {
+      // A session belongs to the grant that opened it. Another grant's token gets the same answer as for a session
+      // that does not exist, so a session id reveals nothing to anyone else.
+      if (existing.grantId !== grantId) {
+        notFound(res);
+        return;
+      }
       existing.lastSeen = Date.now();
       await existing.transport.handleRequest(req, res, req.body);
       return;
     }
     if (sessionId) {
       // Unknown or expired session (perhaps another instance's, or lost in a restart): the client re-initializes.
-      res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null });
+      notFound(res);
       return;
     }
     if (req.method !== "POST") {
@@ -58,25 +84,24 @@ export function createApp(config: Config, store: Store): express.Express {
       return;
     }
 
-    const grantId = req.auth?.extra?.grantId;
     const loaded = typeof grantId === "string" ? await provider.loadGrant(grantId) : undefined;
-    if (!loaded) {
+    if (!loaded || typeof grantId !== "string") {
       res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Grant no longer exists; sign in again" }, id: null });
       return;
     }
 
-    const session = new McpSession(config, provider, grantId as string, loaded.grant, loaded.props);
+    const session = new McpSession(config, provider, grantId, loaded.grant, loaded.props, tokenRegistry.acquire(grantId, loaded.props));
     const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
       onsessioninitialized: (id) => {
-        sessions.set(id, { transport, session, lastSeen: Date.now() });
+        sessions.set(id, { transport, session, grantId, lastSeen: Date.now() });
       },
       onsessionclosed: (id) => {
-        sessions.delete(id);
+        drop(id);
       },
     });
     transport.onclose = () => {
-      if (transport.sessionId) sessions.delete(transport.sessionId);
+      if (transport.sessionId) drop(transport.sessionId);
     };
     await session.server.connect(transport);
     await transport.handleRequest(req, res, req.body);
@@ -88,7 +113,7 @@ export function createApp(config: Config, store: Store): express.Express {
     const cutoff = Date.now() - idleMs;
     for (const [id, s] of sessions) {
       if (s.lastSeen < cutoff) {
-        sessions.delete(id);
+        drop(id);
         void s.transport.close();
       }
     }

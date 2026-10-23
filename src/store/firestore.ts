@@ -62,7 +62,19 @@ export function createFirestoreStore(opts: { databaseId: string; projectId?: str
 
 const TEN_YEARS_MS = 10 * 365 * 24 * 3600 * 1000;
 const ttl = (epochMs: number) => Timestamp.fromMillis(epochMs);
-const expired = (data: DocumentData) => typeof data.expiresAt === "number" && data.expiresAt <= Date.now();
+
+/** Expired by the TTL timestamp every document carries, or by the numeric `expiresAt` most records also hold. */
+function expired(data: DocumentData): boolean {
+  const now = Date.now();
+  const at = data[TTL_FIELD];
+  if (at instanceof Timestamp && at.toMillis() <= now) return true;
+  return typeof data.expiresAt === "number" && data.expiresAt <= now;
+}
+
+function strip<T>(data: DocumentData): T {
+  const { [TTL_FIELD]: _ttl, ...value } = data;
+  return value as T;
+}
 
 function keyed<T extends { expiresAt: number }>(db: Firestore, name: string): KeyedStore<T> {
   const col = db.collection(name);
@@ -70,14 +82,23 @@ function keyed<T extends { expiresAt: number }>(db: Firestore, name: string): Ke
     async get(id) {
       const data = (await col.doc(id).get()).data();
       if (!data || expired(data)) return undefined;
-      const { [TTL_FIELD]: _ttl, ...value } = data;
-      return value as T;
+      return strip<T>(data);
     },
     async put(id, value) {
       await col.doc(id).set({ ...value, [TTL_FIELD]: ttl(value.expiresAt) });
     },
     async delete(id) {
       await col.doc(id).delete();
+    },
+    async consume(id) {
+      // A transaction: of concurrent consumers of one document, only the first commit sees it; the rest retry and find it gone.
+      const ref = col.doc(id);
+      return db.runTransaction(async (tx) => {
+        const data = (await tx.get(ref)).data();
+        if (!data) return undefined;
+        tx.delete(ref);
+        return expired(data) ? undefined : strip<T>(data);
+      });
     },
   };
 }

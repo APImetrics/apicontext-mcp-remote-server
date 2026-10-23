@@ -5,7 +5,7 @@ import type { GrantState } from "../types";
  * Everything the server remembers, behind one interface so the same code runs
  * on Firestore (hosted) and in memory (tests, local development). Every record
  * carries `expiresAt` (epoch ms); Firestore deletes expired documents through
- * TTL policies, and the memory store on read.
+ * TTL policies, and both stores treat an expired record as absent on read.
  */
 export interface Store {
   clients: ClientStore;
@@ -19,10 +19,17 @@ export interface KeyedStore<T extends { expiresAt: number }> {
   get(id: string): Promise<T | undefined>;
   put(id: string, value: T): Promise<void>;
   delete(id: string): Promise<void>;
+  /**
+   * Read and delete as one indivisible step: of any number of concurrent
+   * callers, exactly one receives the value. This is what makes a single-use
+   * record (an authorization code, a refresh token) single-use.
+   */
+  consume(id: string): Promise<T | undefined>;
 }
 
 export interface ClientStore {
   get(clientId: string): Promise<OAuthClientInformationFull | undefined>;
+  /** Write or rewrite a registration; `expiresAt` 0 means it does not expire. */
   put(client: OAuthClientInformationFull, expiresAt: number): Promise<void>;
 }
 

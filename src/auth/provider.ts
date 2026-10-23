@@ -40,6 +40,8 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       getClient: (id) => store.clients.get(id),
       registerClient: async (client) => {
         // The SDK generated client_id, client_id_issued_at and (for confidential clients) the secret already.
+        // A public client's registration starts with the same lifetime as a grant and is extended whenever it
+        // is issued tokens (issueTokens), so it never expires while a grant of its is still in use.
         const full = client as OAuthClientInformationFull;
         const expiresAt = full.client_secret_expires_at
           ? full.client_secret_expires_at * 1000
@@ -130,18 +132,21 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     redirectUri?: string,
     resource?: URL,
   ): Promise<OAuthTokens> {
+    // The checks run on a plain read, so a malformed request fails without spending the code. The consume that
+    // follows is what makes the code single-use: of concurrent exchanges, exactly one gets tokens.
     const key = hashToken(code);
-    const rec = await this.store.authCodes.get(key);
-    if (!rec || rec.clientId !== client.client_id) throw new InvalidGrantError("Invalid authorization code");
-    await this.store.authCodes.delete(key); // single use
-    if (redirectUri !== undefined && redirectUri !== rec.redirectUri) throw new InvalidGrantError("redirect_uri does not match");
+    const peek = await this.store.authCodes.get(key);
+    if (!peek || peek.clientId !== client.client_id) throw new InvalidGrantError("Invalid authorization code");
+    if (redirectUri !== undefined && redirectUri !== peek.redirectUri) throw new InvalidGrantError("redirect_uri does not match");
     this.checkResource(resource);
-    if (rec.resource !== undefined && resource !== undefined && rec.resource !== resource.href) {
+    if (peek.resource !== undefined && resource !== undefined && peek.resource !== resource.href) {
       throw new InvalidTargetError("resource does not match the authorization request");
     }
+    const rec = await this.store.authCodes.consume(key);
+    if (!rec || rec.clientId !== client.client_id) throw new InvalidGrantError("Invalid authorization code");
     const grant = await this.store.grants.get(rec.grantId);
     if (!grant) throw new InvalidGrantError("Grant no longer exists");
-    return this.issueTokens(grant, rec.grantId, grant.scopes, rec.resource);
+    return this.issueTokens(client, grant, rec.grantId, grant.scopes, rec.resource);
   }
 
   async exchangeRefreshToken(
@@ -150,18 +155,20 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     scopes?: string[],
     resource?: URL,
   ): Promise<OAuthTokens> {
+    // As in exchangeAuthorizationCode: validate on a read, then consume. Rotation means the old refresh token is
+    // gone before the new pair exists, and a concurrent second use of it gets invalid_grant rather than a second pair.
     const key = hashToken(refreshToken);
-    const rec = await this.store.tokens.get(key);
-    if (!rec || rec.kind !== "refresh" || rec.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token");
-    const grant = await this.store.grants.get(rec.grantId);
+    const peek = await this.store.tokens.get(key);
+    if (!peek || peek.kind !== "refresh" || peek.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token");
+    const grant = await this.store.grants.get(peek.grantId);
     if (!grant) throw new InvalidGrantError("Grant no longer exists");
     if (scopes?.some((s) => !grant.scopes.includes(s))) throw new InvalidRequestError("Requested scope exceeds the grant");
     this.checkResource(resource);
-    // Rotate: the old refresh token dies the moment the new pair is issued.
-    await this.store.tokens.delete(key);
+    const rec = await this.store.tokens.consume(key);
+    if (!rec || rec.kind !== "refresh" || rec.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token");
     const grantExpiresAt = Date.now() + REFRESH_TOKEN_TTL_S * 1000;
     await this.store.grants.update(rec.grantId, { expiresAt: grantExpiresAt });
-    return this.issueTokens({ ...grant, expiresAt: grantExpiresAt }, rec.grantId, scopes ?? rec.scopes, rec.resource);
+    return this.issueTokens(client, { ...grant, expiresAt: grantExpiresAt }, rec.grantId, scopes ?? rec.scopes, rec.resource);
   }
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
@@ -214,7 +221,13 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     }
   }
 
-  private async issueTokens(grant: GrantRecord, grantId: string, scopes: string[], resource?: string): Promise<OAuthTokens> {
+  private async issueTokens(
+    client: OAuthClientInformationFull,
+    grant: GrantRecord,
+    grantId: string,
+    scopes: string[],
+    resource?: string,
+  ): Promise<OAuthTokens> {
     const now = Date.now();
     const accessToken = randomToken();
     const refreshToken = randomToken();
@@ -234,6 +247,9 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       resource,
       expiresAt: grant.expiresAt,
     });
+    // A public client has no secret to expire, so its registration lives as long as its newest grant; otherwise a
+    // connection in steady use would lose its client_id after 30 days and fail at /token with a valid refresh token.
+    if (!client.client_secret) await this.store.clients.put(client, grant.expiresAt);
     return {
       access_token: accessToken,
       token_type: "bearer",
