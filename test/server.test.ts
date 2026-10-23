@@ -53,11 +53,6 @@ beforeAll(async () => {
         headers: { "content-type": "application/json" },
       });
     }
-    if (url === CIMD_CLIENT_ID) {
-      return new Response(JSON.stringify({ client_id: CIMD_CLIENT_ID, client_name: "Doc client", redirect_uris: ["https://doc.example/cb"] }), {
-        headers: { "content-type": "application/json" },
-      });
-    }
     if (url.startsWith("https://api.example/")) {
       expect((init!.headers as Record<string, string>).authorization).toBe("Bearer upstream-access");
       return new Response(JSON.stringify({ projects: [{ access_level: "owner", project: { id: "p1", name: "Project One" } }] }), {
@@ -68,7 +63,14 @@ beforeAll(async () => {
   });
 
   await new Promise<void>((resolve) => {
-    const cimd = { resolve: async () => ["93.184.216.34"] }; // doc.example "resolves" to a public address
+    // doc.example "resolves" to a public address and serves its client's metadata document.
+    const cimd = {
+      resolve: async () => ["93.184.216.34"],
+      get: async (url: URL) => ({
+        status: url.href === CIMD_CLIENT_ID ? 200 : 404,
+        body: JSON.stringify({ client_id: CIMD_CLIENT_ID, client_name: "Doc client", redirect_uris: ["https://doc.example/cb"] }),
+      }),
+    };
     server = createApp({ ...config, MCP_SERVER_HOST: "http://localhost" }, withLatency(createMemoryStore()), { cimd }).listen(0, () => {
       const port = (server.address() as { port: number }).port;
       base = `http://localhost:${port}`;
@@ -339,6 +341,22 @@ describe("OAuth 2.1 authorization server", () => {
     expect(mcp.status).toBe(401);
     // A token that never existed is still just invalid, not a replay.
     expect((await json(await refreshWith(clientId, "never-issued"))).error_description).not.toMatch(/reuse/);
+  });
+
+  it("revokes the grant when a refresh token is revoked, and still spots a replay of it", async () => {
+    const { code, verifier } = await login(clientId);
+    const t0 = await json(await exchange(clientId, code, verifier));
+    const t1 = await json(await refreshWith(clientId, t0.refresh_token));
+    expect(t1.refresh_token).toBeTruthy();
+    // A thief who rotated T0 into T1 revokes T0 to hide the rotation: that ends the whole authorization instead.
+    const revoke = await fetch(`${base}/revoke`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: clientId, token: t0.refresh_token }),
+    });
+    expect(revoke.status).toBe(200);
+    expect((await refreshWith(clientId, t1.refresh_token)).status).toBe(400);
+    expect((await json(await refreshWith(clientId, t0.refresh_token))).error_description).toMatch(/reuse detected/);
   });
 
   it("issues a successor to exactly one of two concurrent uses of a refresh token, then revokes the grant", async () => {

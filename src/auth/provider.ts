@@ -213,10 +213,19 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     };
   }
 
+  /**
+   * RFC 7009. Revoking a refresh token ends the authorization it belongs to:
+   * the grant goes, and with it every access token and successor refresh
+   * token. The token record itself stays (if used, with its replay marker)
+   * so that a later replay of it is still recognised as one. Revoking an
+   * access token removes just that token.
+   */
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
     const key = hashToken(request.token);
     const rec = await this.store.tokens.get(key);
-    if (rec && rec.clientId === client.client_id) await this.store.tokens.delete(key);
+    if (!rec || rec.clientId !== client.client_id) return;
+    if (rec.kind === "refresh") await this.store.grants.delete(rec.grantId);
+    else await this.store.tokens.delete(key);
   }
 
   // ---- what MCP sessions need from a grant ----

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Firestore, Timestamp, type DocumentData } from "@google-cloud/firestore";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { ClientStore, GrantRecord, GrantStore, KeyedStore, Store } from "./types";
@@ -7,7 +8,31 @@ import type { ClientStore, GrantRecord, GrantStore, KeyedStore, Store } from "./
  * is written as a Timestamp field named `expireAt` so a Firestore TTL policy
  * on that field (terraform/main.tf) deletes expired documents. Reads still
  * check expiry themselves: TTL deletion runs within about a day, not at once.
+ *
+ * Only the parts of the Firestore client the store uses are typed here, so
+ * tests can pass a stand-in.
  */
+export interface FirestoreLike {
+  collection(name: string): CollectionLike;
+  runTransaction<T>(fn: (tx: TransactionLike) => Promise<T>): Promise<T>;
+}
+export interface CollectionLike {
+  doc(id: string): DocLike;
+}
+export interface DocLike {
+  get(): Promise<SnapshotLike>;
+  set(data: DocumentData): Promise<unknown>;
+  delete(): Promise<unknown>;
+}
+export interface SnapshotLike {
+  exists: boolean;
+  data(): DocumentData | undefined;
+}
+export interface TransactionLike {
+  get(ref: DocLike): Promise<SnapshotLike>;
+  update(ref: DocLike, data: DocumentData): unknown;
+  delete(ref: DocLike): unknown;
+}
 export const COLLECTIONS = {
   clients: "oauth_clients",
   pendingLogins: "oauth_pending_logins",
@@ -18,13 +43,17 @@ export const COLLECTIONS = {
 
 const TTL_FIELD = "expireAt";
 
-export function createFirestoreStore(opts: { databaseId: string; projectId?: string }): Store {
-  const db = new Firestore({ databaseId: opts.databaseId, projectId: opts.projectId, ignoreUndefinedProperties: true });
-
+export function createFirestoreStore(
+  opts: { databaseId: string; projectId?: string },
+  db: FirestoreLike = new Firestore({ databaseId: opts.databaseId, projectId: opts.projectId, ignoreUndefinedProperties: true }),
+): Store {
+  // A client_id may be a metadata document URL (slashes, any length), which cannot be a document id, so client
+  // documents are keyed by a hash of the id and keep the id itself in the data.
   const clientsCol = db.collection(COLLECTIONS.clients);
+  const clientDoc = (clientId: string) => clientsCol.doc(createHash("sha256").update(clientId).digest("hex"));
   const clients: ClientStore = {
     async get(id) {
-      const snap = await clientsCol.doc(id).get();
+      const snap = await clientDoc(id).get();
       const data = snap.data();
       if (!data || expired(data)) return undefined;
       const { [TTL_FIELD]: _ttl, ...client } = data;
@@ -32,7 +61,7 @@ export function createFirestoreStore(opts: { databaseId: string; projectId?: str
     },
     async put(client, expiresAt) {
       // Clients registered without expiry (client_secret_expires_at 0) get a far-future TTL rather than none.
-      await clientsCol.doc(client.client_id).set({ ...client, [TTL_FIELD]: ttl(expiresAt || Date.now() + TEN_YEARS_MS) });
+      await clientDoc(client.client_id).set({ ...client, [TTL_FIELD]: ttl(expiresAt || Date.now() + TEN_YEARS_MS) });
     },
   };
 
@@ -79,7 +108,7 @@ function strip<T>(data: DocumentData): T {
   return value as T;
 }
 
-function keyed<T extends { expiresAt: number; usedAt?: number }>(db: Firestore, name: string): KeyedStore<T> {
+function keyed<T extends { expiresAt: number; usedAt?: number }>(db: FirestoreLike, name: string): KeyedStore<T> {
   const col = db.collection(name);
   return {
     async get(id) {
