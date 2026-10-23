@@ -34,6 +34,7 @@ const config = {
 } satisfies Omit<Config, "MCP_SERVER_HOST"> & { MCP_SERVER_HOST: string };
 
 const auth0Calls: URLSearchParams[] = [];
+const CIMD_CLIENT_ID = "https://doc.example/mcp-client.json";
 
 beforeAll(async () => {
   // Fake Auth0 (token + userinfo); everything else goes to the real network (our own server).
@@ -52,6 +53,11 @@ beforeAll(async () => {
         headers: { "content-type": "application/json" },
       });
     }
+    if (url === CIMD_CLIENT_ID) {
+      return new Response(JSON.stringify({ client_id: CIMD_CLIENT_ID, client_name: "Doc client", redirect_uris: ["https://doc.example/cb"] }), {
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (url.startsWith("https://api.example/")) {
       expect((init!.headers as Record<string, string>).authorization).toBe("Bearer upstream-access");
       return new Response(JSON.stringify({ projects: [{ access_level: "owner", project: { id: "p1", name: "Project One" } }] }), {
@@ -62,7 +68,8 @@ beforeAll(async () => {
   });
 
   await new Promise<void>((resolve) => {
-    server = createApp({ ...config, MCP_SERVER_HOST: "http://localhost" }, withLatency(createMemoryStore())).listen(0, () => {
+    const cimd = { resolve: async () => ["93.184.216.34"] }; // doc.example "resolves" to a public address
+    server = createApp({ ...config, MCP_SERVER_HOST: "http://localhost" }, withLatency(createMemoryStore()), { cimd }).listen(0, () => {
       const port = (server.address() as { port: number }).port;
       base = `http://localhost:${port}`;
       resolve();
@@ -96,14 +103,14 @@ function withLatency(store: Store): Store {
 }
 
 /** Run the login for a registered public client; returns what the token endpoint needs. */
-async function login(clientId: string): Promise<{ code: string; verifier: string }> {
+async function login(clientId: string, redirectUri = "http://localhost:9999/cb"): Promise<{ code: string; verifier: string }> {
   const verifier = b64url(Buffer.from(`${Math.random()}`.repeat(4)));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
   const authorize = new URL(`${base}/authorize`);
   authorize.search = new URLSearchParams({
     response_type: "code",
     client_id: clientId,
-    redirect_uri: "http://localhost:9999/cb",
+    redirect_uri: redirectUri,
     code_challenge: challenge,
     code_challenge_method: "S256",
   }).toString();
@@ -112,11 +119,17 @@ async function login(clientId: string): Promise<{ code: string; verifier: string
   return { code: new URL(back.headers.get("location")!).searchParams.get("code")!, verifier };
 }
 
-const exchange = (clientId: string, code: string, verifier: string) =>
+const exchange = (clientId: string, code: string, verifier: string, redirectUri = "http://localhost:9999/cb") =>
   fetch(`${base}/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: "http://localhost:9999/cb" }),
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: redirectUri }),
+  });
+const refreshWith = (clientId: string, token: string) =>
+  fetch(`${base}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }),
   });
 
 describe("OAuth 2.1 authorization server", () => {
@@ -132,7 +145,9 @@ describe("OAuth 2.1 authorization server", () => {
       authorization_endpoint: "http://localhost/authorize",
       token_endpoint: "http://localhost/token",
       registration_endpoint: "http://localhost/register",
+      revocation_endpoint: "http://localhost/revoke",
       code_challenge_methods_supported: ["S256"],
+      client_id_metadata_document_supported: true,
     });
     const rs = await json(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`));
     expect(rs).toMatchObject({ resource: "http://localhost/mcp", authorization_servers: ["http://localhost/"] });
@@ -213,6 +228,17 @@ describe("OAuth 2.1 authorization server", () => {
     expect(replay.status).toBe(400);
   });
 
+  it("accepts a client ID metadata document URL as the client_id", async () => {
+    const { code, verifier } = await login(CIMD_CLIENT_ID, "https://doc.example/cb");
+    const res = await exchange(CIMD_CLIENT_ID, code, verifier, "https://doc.example/cb");
+    expect(res.status).toBe(200);
+    expect((await json(res)).access_token).toBeTruthy();
+    // A redirect the document does not list is refused at /authorize.
+    const authorize = new URL(`${base}/authorize`);
+    authorize.search = new URLSearchParams({ response_type: "code", client_id: CIMD_CLIENT_ID, redirect_uri: "https://elsewhere.example/cb", code_challenge: "x", code_challenge_method: "S256" }).toString();
+    expect((await fetch(authorize, noRedirect)).status).toBe(400);
+  });
+
   it("issues tokens to exactly one of two concurrent exchanges of the same code", async () => {
     const { code, verifier } = await login(clientId);
     const results = await Promise.all([exchange(clientId, code, verifier), exchange(clientId, code, verifier)]);
@@ -281,33 +307,48 @@ describe("OAuth 2.1 authorization server", () => {
     expect((await call(accessToken)).status).toBe(200);
   });
 
-  it("rotates refresh tokens and keeps the old one from being reused", async () => {
-    const refresh = (token: string) =>
-      fetch(`${base}/token`, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }),
-      });
-    const res = await refresh(refreshToken);
+  it("rotates refresh tokens, and a chain of rotations keeps working", async () => {
+    const res = await refreshWith(clientId, refreshToken);
     expect(res.status).toBe(200);
     const tokens = await json(res);
     expect(tokens.refresh_token).not.toBe(refreshToken);
     expect(tokens.access_token).not.toBe(accessToken);
-    expect((await refresh(refreshToken)).status).toBe(400);
-    const again = await refresh(tokens.refresh_token);
+    const again = await refreshWith(clientId, tokens.refresh_token);
     expect(again.status).toBe(200);
-    refreshToken = (await json(again)).refresh_token;
+    const latest = await json(again);
+    accessToken = latest.access_token;
+    refreshToken = latest.refresh_token;
+    // The used ones are kept, marked, so a replay is told apart from garbage, below.
   });
 
-  it("issues a successor to exactly one of two concurrent uses of a refresh token", async () => {
-    const refresh = () =>
-      fetch(`${base}/token`, {
-        method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: refreshToken }),
-      });
-    const results = await Promise.all([refresh(), refresh()]);
+  it("revokes the grant when a used refresh token is replayed, including its successor", async () => {
+    const rotated = await json(await refreshWith(clientId, refreshToken));
+    expect(rotated.refresh_token).toBeTruthy();
+
+    const replay = await refreshWith(clientId, refreshToken);
+    expect(replay.status).toBe(400);
+    expect(await json(replay)).toMatchObject({ error: "invalid_grant", error_description: expect.stringMatching(/reuse detected/) });
+
+    // The successor is dead, and so is every access token on the grant.
+    expect((await refreshWith(clientId, rotated.refresh_token)).status).toBe(400);
+    const mcp = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${rotated.access_token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } }),
+    });
+    expect(mcp.status).toBe(401);
+    // A token that never existed is still just invalid, not a replay.
+    expect((await json(await refreshWith(clientId, "never-issued"))).error_description).not.toMatch(/reuse/);
+  });
+
+  it("issues a successor to exactly one of two concurrent uses of a refresh token, then revokes the grant", async () => {
+    const { code, verifier } = await login(clientId);
+    const fresh = await json(await exchange(clientId, code, verifier));
+    const results = await Promise.all([refreshWith(clientId, fresh.refresh_token), refreshWith(clientId, fresh.refresh_token)]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 400]);
+    // Two uses at once is still a replay: the winner's successor cannot be used either.
+    const winner = await json(results.find((r) => r.status === 200)!);
+    expect((await refreshWith(clientId, winner.refresh_token)).status).toBe(400);
   });
 });
 

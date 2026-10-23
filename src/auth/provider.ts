@@ -5,10 +5,11 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull, OAuthTokenRevocationRequest, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Env, Props } from "../types";
-import type { GrantRecord, Store } from "../store/types";
+import type { GrantRecord, Store, TokenRecord } from "../store/types";
 import { buildAuthorizeUrl, exchangeCode, fetchUserInfo } from "./auth0";
 import { PropsCipher, hashToken, randomToken } from "./crypto";
 import { pkceChallenge } from "./pkce";
+import { CIMD_CACHE_TTL_MS, fetchClientMetadataDocument, isClientIdMetadataUrl, type CimdDeps } from "./cimd";
 
 export const ACCESS_TOKEN_TTL_S = 60 * 60;
 export const REFRESH_TOKEN_TTL_S = 30 * 24 * 60 * 60;
@@ -18,7 +19,8 @@ const CLIENT_SECRET_TTL_S = 30 * 24 * 60 * 60;
 
 /**
  * This server is the OAuth 2.1 authorization server for MCP clients (dynamic
- * registration, PKCE, opaque tokens) and delegates the actual login to Auth0.
+ * registration or a client ID metadata document, PKCE, opaque tokens) and
+ * delegates the actual login to Auth0.
  * The MCP SDK's router owns the endpoints and the protocol checks; this class
  * owns what is remembered, in `store`, and how (tokens hashed, props encrypted).
  *
@@ -34,10 +36,11 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   constructor(
     private readonly env: Env,
     private readonly store: Store,
+    private readonly deps: { cimd?: CimdDeps } = {},
   ) {
     this.cipher = new PropsCipher(env.GRANT_ENCRYPTION_KEY);
     this.clientsStore = {
-      getClient: (id) => store.clients.get(id),
+      getClient: (id) => this.getClient(id),
       registerClient: async (client) => {
         // The SDK generated client_id, client_id_issued_at and (for confidential clients) the secret already.
         // A public client's registration starts with the same lifetime as a grant and is extended whenever it
@@ -52,6 +55,25 @@ export class ApimOAuthProvider implements OAuthServerProvider {
         return full;
       },
     };
+  }
+
+  /**
+   * A client is either a dynamic registration (/register) or, when its client_id
+   * is an HTTPS URL, a client ID metadata document fetched from there and kept
+   * as its registration for CIMD_CACHE_TTL_MS, so a login's /authorize and
+   * /token share one fetch and the document is picked up again within the hour.
+   */
+  private async getClient(clientId: string): Promise<OAuthClientInformationFull | undefined> {
+    const known = await this.store.clients.get(clientId);
+    if (known || !isClientIdMetadataUrl(clientId)) return known;
+    try {
+      const client = await fetchClientMetadataDocument(clientId, this.deps.cimd);
+      await this.store.clients.put(client, Date.now() + CIMD_CACHE_TTL_MS);
+      return client;
+    } catch (e) {
+      console.warn(JSON.stringify({ event: "client_metadata_rejected", clientId, message: e instanceof Error ? e.message : String(e) }));
+      return undefined;
+    }
   }
 
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
@@ -155,17 +177,22 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     scopes?: string[],
     resource?: URL,
   ): Promise<OAuthTokens> {
-    // As in exchangeAuthorizationCode: validate on a read, then consume. Rotation means the old refresh token is
-    // gone before the new pair exists, and a concurrent second use of it gets invalid_grant rather than a second pair.
+    // As in exchangeAuthorizationCode: validate on a read, then claim. A refresh token is used once; the record
+    // stays, marked used, so a second use is recognised as a replay: either the token was stolen and the thief
+    // got in first, or the legitimate client is now behind a thief. Either way nothing issued on this grant can
+    // be trusted, so the grant is revoked (OAuth 2.1 refresh token rotation) and the user signs in again.
     const key = hashToken(refreshToken);
     const peek = await this.store.tokens.get(key);
     if (!peek || peek.kind !== "refresh" || peek.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token");
+    if (peek.usedAt !== undefined) throw await this.revokeOnReplay(peek);
     const grant = await this.store.grants.get(peek.grantId);
     if (!grant) throw new InvalidGrantError("Grant no longer exists");
     if (scopes?.some((s) => !grant.scopes.includes(s))) throw new InvalidRequestError("Requested scope exceeds the grant");
     this.checkResource(resource);
-    const rec = await this.store.tokens.consume(key);
-    if (!rec || rec.kind !== "refresh" || rec.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token");
+    const claimed = await this.store.tokens.claim(key);
+    if (!claimed || claimed.value.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token");
+    if (!claimed.first) throw await this.revokeOnReplay(claimed.value);
+    const rec = claimed.value;
     const grantExpiresAt = Date.now() + REFRESH_TOKEN_TTL_S * 1000;
     await this.store.grants.update(rec.grantId, { expiresAt: grantExpiresAt });
     return this.issueTokens(client, { ...grant, expiresAt: grantExpiresAt }, rec.grantId, scopes ?? rec.scopes, rec.resource);
@@ -174,6 +201,8 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const rec = await this.store.tokens.get(hashToken(token));
     if (!rec || rec.kind !== "access") throw new InvalidTokenError("Invalid or expired access token");
+    // The grant is what gets revoked (replay detection, or by hand), so a live token needs a live grant.
+    if (!(await this.store.grants.get(rec.grantId))) throw new InvalidTokenError("The authorization was revoked; sign in again");
     return {
       token,
       clientId: rec.clientId,
@@ -207,6 +236,13 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   }
 
   // ---- internals ----
+
+  /** A used refresh token was presented again: revoke everything on its grant and say why. */
+  private async revokeOnReplay(rec: TokenRecord): Promise<InvalidGrantError> {
+    await this.store.grants.delete(rec.grantId);
+    console.warn(JSON.stringify({ event: "refresh_token_replayed", grantId: rec.grantId, clientId: rec.clientId }));
+    return new InvalidGrantError("Refresh token reuse detected; the authorization has been revoked. Sign in again");
+  }
 
   private get callbackUrl(): string {
     return `${this.env.MCP_SERVER_HOST}/callback`;
@@ -249,7 +285,8 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     });
     // A public client has no secret to expire, so its registration lives as long as its newest grant; otherwise a
     // connection in steady use would lose its client_id after 30 days and fail at /token with a valid refresh token.
-    if (!client.client_secret) await this.store.clients.put(client, grant.expiresAt);
+    // (A metadata document client is re-fetched instead, so its cached copy keeps its short life.)
+    if (!client.client_secret && !isClientIdMetadataUrl(client.client_id)) await this.store.clients.put(client, grant.expiresAt);
     return {
       access_token: accessToken,
       token_type: "bearer",

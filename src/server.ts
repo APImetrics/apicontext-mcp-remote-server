@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import express, { type Request, type Response } from "express";
-import { mcpAuthRouter, getOAuthProtectedResourceMetadataUrl } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { createOAuthMetadata, getOAuthProtectedResourceMetadataUrl, mcpAuthMetadataRouter } from "@modelcontextprotocol/sdk/server/auth/router.js";
+import { authorizationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/authorize.js";
+import { tokenHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/token.js";
+import { clientRegistrationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/register.js";
+import { revocationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/revoke.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { loadConfig, type Config } from "./config";
@@ -10,15 +14,16 @@ import { GrantTokenRegistry, McpSession } from "./mcp/session";
 import type { Store } from "./store/types";
 import { createMemoryStore } from "./store/memory";
 import { createFirestoreStore } from "./store/firestore";
+import type { CimdDeps } from "./auth/cimd";
 
 /**
- * The HTTP server. OAuth endpoints and metadata come from the MCP SDK's router,
+ * The HTTP server. The OAuth endpoints and metadata are the MCP SDK's handlers,
  * driven by ApimOAuthProvider; /mcp is the streamable HTTP transport, one
  * stateful transport (and McpSession) per MCP session, kept in memory and
  * dropped when the client ends the session or it goes idle.
  */
-export function createApp(config: Config, store: Store): express.Express {
-  const provider = new ApimOAuthProvider(config, store);
+export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps } = {}): express.Express {
+  const provider = new ApimOAuthProvider(config, store, deps);
   const issuer = new URL(config.MCP_SERVER_HOST);
   const mcpUrl = new URL("/mcp", config.MCP_SERVER_HOST);
 
@@ -26,15 +31,18 @@ export function createApp(config: Config, store: Store): express.Express {
   app.set("trust proxy", config.trustProxyHops);
   app.disable("x-powered-by");
 
-  app.use(
-    mcpAuthRouter({
-      provider,
-      issuerUrl: issuer,
-      resourceServerUrl: mcpUrl,
-      resourceName: "APIcontext MCP",
-      serviceDocumentationUrl: new URL("/privacy", config.MCP_SERVER_HOST),
-    }),
-  );
+  // The same endpoints the SDK's mcpAuthRouter installs, composed here because the metadata has to say that a
+  // client_id may be a metadata document URL (SEP-991): clients only use one when the server advertises it.
+  const serviceDocumentationUrl = new URL("/privacy", config.MCP_SERVER_HOST);
+  const oauthMetadata = {
+    ...createOAuthMetadata({ provider, issuerUrl: issuer, serviceDocumentationUrl }),
+    client_id_metadata_document_supported: true,
+  };
+  app.use("/authorize", authorizationHandler({ provider }));
+  app.use("/token", tokenHandler({ provider }));
+  app.use("/register", clientRegistrationHandler({ clientsStore: provider.clientsStore }));
+  app.use("/revoke", revocationHandler({ provider }));
+  app.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: mcpUrl, resourceName: "APIcontext MCP", serviceDocumentationUrl }));
   app.use(authRouter(provider));
 
   interface LiveSession {

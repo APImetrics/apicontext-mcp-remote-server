@@ -32,7 +32,7 @@ export function createMemoryStore(now: () => number = Date.now): Store {
   return { clients: clientStore, pendingLogins: keyed(now), authCodes: keyed(now), tokens: keyed(now), grants: grantStore };
 }
 
-function keyed<T extends { expiresAt: number }>(now: () => number, m = new Map<string, T>()): KeyedStore<T> {
+function keyed<T extends { expiresAt: number; usedAt?: number }>(now: () => number, m = new Map<string, T>()): KeyedStore<T> {
   return {
     async get(id) {
       const v = m.get(id);
@@ -53,6 +53,13 @@ function keyed<T extends { expiresAt: number }>(now: () => number, m = new Map<s
       const v = m.get(id);
       m.delete(id);
       return v && v.expiresAt > now() ? v : undefined;
+    },
+    async claim(id) {
+      const v = m.get(id);
+      if (!v || v.expiresAt <= now()) return undefined;
+      const first = v.usedAt === undefined;
+      if (first) m.set(id, { ...v, usedAt: now() });
+      return { value: v, first };
     },
   };
 }

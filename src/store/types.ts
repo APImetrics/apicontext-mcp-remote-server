@@ -15,16 +15,22 @@ export interface Store {
   grants: GrantStore;
 }
 
-export interface KeyedStore<T extends { expiresAt: number }> {
+export interface KeyedStore<T extends { expiresAt: number; usedAt?: number }> {
   get(id: string): Promise<T | undefined>;
   put(id: string, value: T): Promise<void>;
   delete(id: string): Promise<void>;
   /**
    * Read and delete as one indivisible step: of any number of concurrent
    * callers, exactly one receives the value. This is what makes a single-use
-   * record (an authorization code, a refresh token) single-use.
+   * record (an authorization code) single-use.
    */
   consume(id: string): Promise<T | undefined>;
+  /**
+   * Mark a record used, keeping it: the caller that does so gets `first:
+   * true`, anyone after (at once or later) gets `first: false` and can tell
+   * a replay from a token that never existed. Absent or expired: undefined.
+   */
+  claim(id: string): Promise<{ value: T; first: boolean } | undefined>;
 }
 
 export interface ClientStore {
@@ -60,7 +66,11 @@ export interface AuthCodeRecord {
   expiresAt: number;
 }
 
-/** An access or refresh token we issued, keyed by its hash. */
+/**
+ * An access or refresh token we issued, keyed by its hash. A refresh token is
+ * kept after use, marked with `usedAt`, until it would have expired: a second
+ * use is then recognisable as a replay (exchangeRefreshToken).
+ */
 export interface TokenRecord {
   kind: "access" | "refresh";
   clientId: string;
@@ -68,6 +78,7 @@ export interface TokenRecord {
   scopes: string[];
   resource?: string;
   expiresAt: number;
+  usedAt?: number;
 }
 
 /** One user's authorization of one MCP client; outlives individual MCP sessions. */

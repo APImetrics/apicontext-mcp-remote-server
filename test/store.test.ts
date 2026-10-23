@@ -43,6 +43,17 @@ describe("memory store", () => {
     expect(await store.tokens.get("t1")).toBeUndefined();
   });
 
+  it("claims a record for the first caller and tells later ones they are not first", async () => {
+    const store = createMemoryStore();
+    const rec: TokenRecord = { kind: "refresh", clientId: "c1", grantId: "g1", scopes: [], expiresAt: Date.now() + 60_000 };
+    await store.tokens.put("t1", rec);
+    const results = await Promise.all([store.tokens.claim("t1"), store.tokens.claim("t1")]);
+    expect(results.map((r) => r?.first).sort()).toEqual([false, true]);
+    const later = await store.tokens.claim("t1");
+    expect(later).toMatchObject({ first: false, value: { grantId: "g1" } });
+    expect((await store.tokens.get("t1"))?.usedAt).toBeTypeOf("number");
+  });
+
   it("treats expired records as absent, for get, consume and update", async () => {
     let t = 1000;
     const store = createMemoryStore(() => t);

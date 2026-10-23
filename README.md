@@ -285,8 +285,12 @@ encrypts the stored Auth0 tokens), and optionally `SESSION_STORE` (`firestore`, 
 What a grant stores: the user's identity and Auth0 tokens (encrypted), the scopes, and the selected project. Access
 tokens last an hour, refresh tokens and grants 30 days from last use, authorization codes and pending logins five
 minutes, and a public client's registration as long as its newest grant; every record carries an expiry and
-Firestore's TTL policies remove it. Authorization codes and refresh tokens are consumed atomically, so a concurrent
-second use gets `invalid_grant`. Live MCP sessions are kept in the process, so the service runs as one copy; a
+Firestore's TTL policies remove it. A client is either a dynamic registration or a client ID metadata document
+(SEP-991: an HTTPS `client_id` fetched from a public address, no redirects, 64 KB cap, cached for an hour;
+`src/auth/cimd.ts`). Authorization codes are consumed atomically, so a concurrent second use gets `invalid_grant`.
+Refresh tokens rotate and the used one is kept, marked: presenting it again, at once or later, is a replay and
+revokes the grant, so the successor and every access token on it stop working and the user signs in again. Live
+MCP sessions are kept in the process, so the service runs as one copy; a
 client whose session is gone after a restart gets 404 and re-initializes, with its project still selected because
 that lives on the grant. A session id is only honoured with a token of the grant that opened it. Sessions on the
 same grant share one set of Auth0 tokens and one refresh at a time, and the rotated refresh token is saved before

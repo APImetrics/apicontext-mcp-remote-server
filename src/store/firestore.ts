@@ -43,7 +43,8 @@ export function createFirestoreStore(opts: { databaseId: string; projectId?: str
       const ref = grantsCol.doc(id);
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
-        if (!snap.exists) return;
+        // An expired grant is as good as gone even if the TTL sweep has not reached it: a patch must not revive it.
+        if (!snap.exists || expired(snap.data()!)) return;
         const data: DocumentData = { ...patch };
         if (patch.expiresAt !== undefined) data[TTL_FIELD] = ttl(patch.expiresAt);
         // update(), not set() with merge: a patched field replaces the old value whole, so a new `state` map does
@@ -78,7 +79,7 @@ function strip<T>(data: DocumentData): T {
   return value as T;
 }
 
-function keyed<T extends { expiresAt: number }>(db: Firestore, name: string): KeyedStore<T> {
+function keyed<T extends { expiresAt: number; usedAt?: number }>(db: Firestore, name: string): KeyedStore<T> {
   const col = db.collection(name);
   return {
     async get(id) {
@@ -100,6 +101,16 @@ function keyed<T extends { expiresAt: number }>(db: Firestore, name: string): Ke
         if (!data) return undefined;
         tx.delete(ref);
         return expired(data) ? undefined : strip<T>(data);
+      });
+    },
+    async claim(id) {
+      const ref = col.doc(id);
+      return db.runTransaction(async (tx) => {
+        const data = (await tx.get(ref)).data();
+        if (!data || expired(data)) return undefined;
+        const first = data.usedAt === undefined;
+        if (first) tx.update(ref, { usedAt: Date.now() });
+        return { value: strip<T>(data), first };
       });
     },
   };

@@ -293,6 +293,7 @@ resource "google_compute_managed_ssl_certificate" "mcp" {
   managed {
     domains = [var.domain]
   }
+  depends_on = [google_project_service.apis] # nothing else it references leads back to enabling the Compute API
 }
 
 resource "google_compute_target_https_proxy" "mcp" {
@@ -316,6 +317,7 @@ resource "google_compute_url_map" "http_redirect" {
     https_redirect = true
     strip_query    = false
   }
+  depends_on = [google_project_service.apis] # as for the certificate
 }
 
 resource "google_compute_target_http_proxy" "redirect" {
