@@ -1,18 +1,18 @@
 # What the MCP server needs on Google Cloud, in the order it is built:
 #   1. the Google services switched on
 #   2. the server's own identity (a service account): runs the service, reads the secrets
-#   3. the secrets: the Auth0 client secret, the cookie encryption key
-#   4. the Cloud Run service: one always-on copy, reading the secrets, open to the internet (it does its own OAuth)
-#   5. the public address: a global HTTPS load balancer on var.domain with a Google-managed certificate
-#   6. who may release new versions with deploy.sh
-#   7. a budget alert (optional)
-# Releases are NOT done here: deploy.sh builds the code and points the service at the new image (step 4 ignores
+#   3. the secrets: the Auth0 client secret, the grant encryption key
+#   4. Firestore: a Native-mode database for OAuth clients, grants, tokens and sessions, expiring by TTL
+#   5. the Cloud Run service: one always-on copy, reading the secrets, open to the internet (it does its own OAuth)
+#   6. the public address: a global HTTPS load balancer on var.domain with a Google-managed certificate
+#   7. who may release new versions with deploy.sh
+#   8. a budget alert (optional)
+# Releases are NOT done here: deploy.sh builds the code and points the service at the new image (step 5 ignores
 # image changes so Terraform never rolls a release back).
 #
 # Unlike the compliance dashboard this plan was copied from, there is no Google sign-in (IAP) in front: MCP clients
 # and the Auth0 callback must reach the server anonymously, and the server is its own OAuth 2.1 authorization server.
-# There is no database either, yet: the Worker keeps sessions and grants in Durable Objects and KV, and the Node port
-# that lets it run here has still to choose a store (../README.md § Hosting on Google Cloud Run).
+# And the store is Firestore rather than Cloud SQL: small documents with a lifetime, no queries to speak of.
 
 data "google_project" "this" {
   project_id = var.project_id
@@ -30,6 +30,7 @@ resource "google_project_service" "apis" {
     "cloudbuild.googleapis.com",
     "artifactregistry.googleapis.com",
     "secretmanager.googleapis.com",
+    "firestore.googleapis.com",
     "compute.googleapis.com", # the load balancer, and the default build identity that Cloud Build uses
     "iam.googleapis.com",
     "cloudresourcemanager.googleapis.com",
@@ -43,7 +44,7 @@ resource "google_project_service" "apis" {
 resource "google_service_account" "runtime" {
   account_id   = "${var.service_name}-runtime"
   display_name = "APIcontext MCP server runtime (${var.service_name})"
-  description  = "The account the MCP server runs as. It only needs to read its own secrets."
+  description  = "The account the MCP server runs as. It reads its own secrets and its Firestore database."
   depends_on   = [google_project_service.apis]
 }
 
@@ -61,37 +62,66 @@ resource "google_secret_manager_secret_version" "auth0_client_secret" {
   secret_data = var.auth0_client_secret
 }
 
-# The key the server encrypts its login cookies with: 32 random bytes as hex, the same shape as
-# `openssl rand -hex 32` in the Worker's instructions. Generated once here; nobody needs to know it.
-resource "random_bytes" "cookie_encryption_key" {
+# The key the server encrypts the stored Auth0 tokens with (GRANT_ENCRYPTION_KEY): 32 random bytes as hex, the shape
+# `openssl rand -hex 32` gives. Generated once here; nobody needs to know it. Changing it signs everyone out.
+resource "random_bytes" "grant_encryption_key" {
   length = 32
 }
 
-resource "google_secret_manager_secret" "cookie_encryption_key" {
-  secret_id = "${var.service_name}-cookie-encryption-key"
+resource "google_secret_manager_secret" "grant_encryption_key" {
+  secret_id = "${var.service_name}-grant-encryption-key"
   replication {
     auto {}
   }
   depends_on = [google_project_service.apis]
 }
 
-resource "google_secret_manager_secret_version" "cookie_encryption_key" {
-  secret      = google_secret_manager_secret.cookie_encryption_key.id
-  secret_data = random_bytes.cookie_encryption_key.hex
+resource "google_secret_manager_secret_version" "grant_encryption_key" {
+  secret      = google_secret_manager_secret.grant_encryption_key.id
+  secret_data = random_bytes.grant_encryption_key.hex
 }
 
 # Only the server's identity may read them
 resource "google_secret_manager_secret_iam_member" "runtime_reads" {
   for_each = {
-    auth0-client-secret   = google_secret_manager_secret.auth0_client_secret.id
-    cookie-encryption-key = google_secret_manager_secret.cookie_encryption_key.id
+    auth0-client-secret  = google_secret_manager_secret.auth0_client_secret.id
+    grant-encryption-key = google_secret_manager_secret.grant_encryption_key.id
   }
   secret_id = each.value
   role      = "roles/secretmanager.secretAccessor"
   member    = google_service_account.runtime.member
 }
 
-# ---------- 4. Cloud Run ----------
+# ---------- 4. Firestore ----------
+# A named database in Native mode: the project's default database is in Datastore mode (the APImetrics backend's NDB
+# data) and the Firestore client cannot use it. Every document the server writes carries an `expireAt` timestamp and
+# these TTL policies delete it when that passes (within about a day), so nothing has to be cleaned up by hand.
+resource "google_firestore_database" "mcp" {
+  name                              = var.service_name
+  location_id                       = var.region
+  type                              = "FIRESTORE_NATIVE"
+  delete_protection_state           = "DELETE_PROTECTION_ENABLED" # `terraform destroy` refuses to drop it; flip this first if you really mean it
+  deletion_policy                   = "DELETE"
+  point_in_time_recovery_enablement = "POINT_IN_TIME_RECOVERY_DISABLED"
+  depends_on                        = [google_project_service.apis]
+}
+
+resource "google_firestore_field" "ttl" {
+  for_each   = toset(["oauth_clients", "oauth_pending_logins", "oauth_auth_codes", "oauth_tokens", "oauth_grants"]) # src/store/firestore.ts COLLECTIONS
+  database   = google_firestore_database.mcp.name
+  collection = each.value
+  field      = "expireAt"
+  ttl_config {}
+  # A field with no index_config block keeps Firestore's default indexing; the TTL field needs no index of its own
+}
+
+resource "google_project_iam_member" "runtime_firestore" {
+  project = var.project_id
+  role    = "roles/datastore.user"
+  member  = google_service_account.runtime.member
+}
+
+# ---------- 5. Cloud Run ----------
 # Where `gcloud run deploy --source` (deploy.sh) keeps the images it builds. gcloud would create this itself, but
 # then the person releasing would need permission to create repositories. In apimetrics-qc the compliance
 # dashboard's Terraform already made it, so it is only created here when asked (var.create_source_deploy_repository).
@@ -115,7 +145,7 @@ resource "google_project_iam_member" "build" {
 resource "google_cloud_run_v2_service" "mcp" {
   name     = var.service_name
   location = var.region
-  # Only the load balancer (step 5) may reach the service, so var.domain is the one address it answers on: the OAuth
+  # Only the load balancer (step 6) may reach the service, so var.domain is the one address it answers on: the OAuth
   # redirect URIs and the MCP server metadata are built from MCP_SERVER_HOST and must match what clients connect to.
   ingress             = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
   deletion_protection = false # nothing is stored in the service itself
@@ -126,8 +156,9 @@ resource "google_cloud_run_v2_service" "mcp" {
     # Cloud Run allows.
     timeout = "3600s"
 
-    # One copy, never paused (variables, default 1 and 1): MCP sessions and OAuth grants live in the process until the
-    # Node port gives them an external store, and a second copy would not see the first one's sessions.
+    # One copy, never paused (variables, default 1 and 1): grants and the selected project are in Firestore, but a
+    # live MCP session's transport is in the process, and a second copy would answer 404 to the first one's sessions
+    # (clients then re-initialize, which is a nuisance rather than a failure).
     scaling {
       min_instance_count = var.min_instances
       max_instance_count = var.max_instances
@@ -170,7 +201,11 @@ resource "google_cloud_run_v2_service" "mcp" {
         name  = "MCP_SERVER_HOST"
         value = local.mcp_server_host
       }
-      # The two secrets `wrangler secret put` set for the Worker
+      env {
+        name  = "FIRESTORE_DATABASE"
+        value = google_firestore_database.mcp.name
+      }
+      # The two secrets
       env {
         name = "AUTH0_CLIENT_SECRET"
         value_source {
@@ -181,10 +216,10 @@ resource "google_cloud_run_v2_service" "mcp" {
         }
       }
       env {
-        name = "COOKIE_ENCRYPTION_KEY"
+        name = "GRANT_ENCRYPTION_KEY"
         value_source {
           secret_key_ref {
-            secret  = google_secret_manager_secret.cookie_encryption_key.secret_id
+            secret  = google_secret_manager_secret.grant_encryption_key.secret_id
             version = "latest"
           }
         }
@@ -205,8 +240,10 @@ resource "google_cloud_run_v2_service" "mcp" {
 
   depends_on = [
     google_secret_manager_secret_version.auth0_client_secret,
-    google_secret_manager_secret_version.cookie_encryption_key,
+    google_secret_manager_secret_version.grant_encryption_key,
     google_secret_manager_secret_iam_member.runtime_reads,
+    google_project_iam_member.runtime_firestore,
+    google_firestore_field.ttl,
   ]
 }
 
@@ -219,7 +256,7 @@ resource "google_cloud_run_v2_service_iam_member" "public" {
   member   = "allUsers"
 }
 
-# ---------- 5. The public address: a load balancer on var.domain ----------
+# ---------- 6. The public address: a load balancer on var.domain ----------
 # Cloud Run cannot map a domain itself in this region, so: a fixed public address, a global HTTPS load balancer that
 # forwards to the service, and a certificate Google issues and renews once the domain's DNS points at the address.
 # Port 80 just redirects to https. The certificate is validated by the name resolving to this address, so the
@@ -295,7 +332,7 @@ resource "google_compute_global_forwarding_rule" "http" {
   target                = google_compute_target_http_proxy.redirect.id
 }
 
-# ---------- 6. Who may release with deploy.sh ----------
+# ---------- 7. Who may release with deploy.sh ----------
 resource "google_project_iam_member" "deployer" {
   for_each = {
     for pair in setproduct(var.deployers, ["roles/run.sourceDeveloper", "roles/serviceusage.serviceUsageConsumer"]) :
@@ -314,7 +351,7 @@ resource "google_service_account_iam_member" "deployer_acts_as_runtime" {
   member             = each.value
 }
 
-# ---------- 7. Budget alert (optional) ----------
+# ---------- 8. Budget alert (optional) ----------
 resource "google_project_service" "billingbudgets" {
   count              = var.billing_account == "" ? 0 : 1
   service            = "billingbudgets.googleapis.com"

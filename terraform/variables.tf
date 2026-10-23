@@ -57,7 +57,7 @@ variable "deployers" {
 }
 
 variable "min_instances" {
-  description = "Copies of the service kept running. MCP sessions and OAuth grants live inside the process until the Node port gives them an external store, so keep this at 1 and max_instances at 1."
+  description = "Copies of the service kept running. Live MCP session transports are in the process (grants and project selection are in Firestore), so keep this at 1 and max_instances at 1 unless clients re-initializing after a 404 is acceptable."
   type        = number
   default     = 1
 }

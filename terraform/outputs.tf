@@ -18,6 +18,11 @@ output "runtime_service_account" {
   value       = google_service_account.runtime.email
 }
 
+output "firestore_database" {
+  description = "The Firestore database the server stores grants and sessions in (FIRESTORE_DATABASE)."
+  value       = google_firestore_database.mcp.name
+}
+
 output "deploy_env" {
   description = "Paste into ../deploy.env (or let deploy.sh read these outputs directly)."
   value       = <<-EOT

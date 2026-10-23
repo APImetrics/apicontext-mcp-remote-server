@@ -10,7 +10,7 @@
 #
 # Needs: the gcloud tool, signed in as someone allowed to release (terraform.tfvars: deployers), and where to release
 # to: either deploy.env (PROJECT_ID, REGION, SERVICE) or, when there is none, the Terraform outputs in ./terraform.
-# Uploads only what .gcloudignore lets through: never .dev.vars, node_modules or the local wrangler state.
+# Uploads only what .gcloudignore lets through: never .env, node_modules or dist.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -29,15 +29,6 @@ for v in PROJECT_ID REGION SERVICE; do
   [ -n "${!v:-}" ] || { echo "deploy.env is missing $v."; exit 1; }
 done
 command -v gcloud >/dev/null || { echo "The gcloud tool is not installed."; exit 1; }
-
-# The container runs the Node build of the server (Dockerfile: dist/server.js from src/server.ts). Until that port
-# exists the code only runs on Cloudflare Workers (Durable Objects, KV, workers-oauth-provider) and a release would
-# build an image that cannot start, so stop here instead.
-[ -f src/server.ts ] || {
-  echo "There is no Node entry point (src/server.ts): the server still targets the Cloudflare Workers runtime and"
-  echo "cannot run on Cloud Run until it is ported. See README.md § Hosting on Google Cloud Run."
-  exit 1
-}
 
 echo "Running the checks first; nothing is released if any fail…"
 npm run build:workflows

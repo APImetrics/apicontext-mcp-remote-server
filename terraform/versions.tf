@@ -16,7 +16,7 @@ terraform {
   }
 
   # State lives in this bucket, so more than one person can run Terraform and nothing secret sits on a laptop: the
-  # state holds the Auth0 client secret and the cookie encryption key. Whoever runs Terraform needs read/write access
+  # state holds the Auth0 client secret and the grant encryption key. Whoever runs Terraform needs read/write access
   # to the bucket (Storage Object Admin on it). Create it once, with versioning, before `terraform init`:
   #   gcloud storage buckets create gs://apicontext-mcp-terraform --project apimetrics-qc --location europe-west2 \
   #     --uniform-bucket-level-access --public-access-prevention

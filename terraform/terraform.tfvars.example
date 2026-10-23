@@ -10,7 +10,7 @@ deployers = [
   "user:neil.gall@apicontext.com",
 ]
 
-# Auth0 and API settings default to the QC values in ../wrangler.jsonc; override here for another environment.
+# Auth0 and API settings default to the QC values (terraform/variables.tf); override here for another environment.
 # auth0_domain    = "qc-auth.apimetrics.io"
 # auth0_client_id = "..."
 # auth0_audience  = "https://client.apimetrics.io"
