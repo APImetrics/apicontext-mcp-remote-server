@@ -19,20 +19,20 @@ export function createMemoryStore(now: () => number = Date.now): Store {
     },
   };
 
-  const grants = keyed<GrantRecord>(now);
+  const grantMap = new Map<string, GrantRecord>();
   const grantStore: GrantStore = {
-    ...grants,
+    ...keyed<GrantRecord>(now, grantMap),
     async update(id, patch) {
-      const g = await grants.get(id);
-      if (g) await grants.put(id, { ...g, ...patch });
+      // Read and write with no await between them, so concurrent patches to one grant all land.
+      const g = grantMap.get(id);
+      if (g && g.expiresAt > now()) grantMap.set(id, { ...g, ...patch });
     },
   };
 
   return { clients: clientStore, pendingLogins: keyed(now), authCodes: keyed(now), tokens: keyed(now), grants: grantStore };
 }
 
-function keyed<T extends { expiresAt: number }>(now: () => number): KeyedStore<T> {
-  const m = new Map<string, T>();
+function keyed<T extends { expiresAt: number }>(now: () => number, m = new Map<string, T>()): KeyedStore<T> {
   return {
     async get(id) {
       const v = m.get(id);

@@ -82,8 +82,8 @@ export class ApiClient implements OperationInvoker {
   }
 
   private async validToken(): Promise<string> {
-    if (this.usable()) return this.tokens.accessToken;
-    // One refresh at a time per holder; whoever arrives while one is running waits for it and then re-checks.
+    // One refresh at a time per holder. Anyone arriving while one is in flight waits for it, including its save:
+    // the tokens are rotated in place before they are persisted, and must not be used until they are.
     while (this.tokens.refreshing) await this.tokens.refreshing;
     if (this.usable()) return this.tokens.accessToken;
     const run = this.refresh();

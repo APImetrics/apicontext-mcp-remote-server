@@ -118,6 +118,40 @@ describe("ApiClient token refresh", () => {
     expect(tokens.unsaved).toBe(false);
   });
 
+  it("makes a call that arrives during the save wait for it, and not proceed until a save succeeds", async () => {
+    const fetchMock = upstream("new-access", "new-refresh");
+    vi.stubGlobal("fetch", fetchMock);
+    const tokens: TokenHolder = { accessToken: "old-access", refreshToken: "old-refresh", expiresAt: 0 };
+    let saveStarted!: () => void;
+    const started = new Promise<void>((r) => (saveStarted = r));
+    let finishSave!: (e: Error) => void;
+    const persist = vi
+      .fn<(t: UpstreamTokens) => Promise<void>>()
+      .mockImplementationOnce(() => {
+        saveStarted();
+        return new Promise((_, reject) => (finishSave = reject));
+      })
+      .mockRejectedValueOnce(new Error("still down")) // the second call's retry of the save
+      .mockResolvedValue(undefined);
+    const client = new ApiClient(env, tokens, { persist });
+
+    const first = client.invoke(request);
+    await started; // tokens are rotated in the holder; the save is pending
+    expect(tokens.accessToken).toBe("new-access");
+    const second = client.invoke(request);
+    finishSave(new Error("firestore down"));
+
+    await expect(first).rejects.toThrow(/could not be saved/);
+    // The second call waited for the save, saw it fail, retried it, and failed with that; no API call was made.
+    await expect(second).rejects.toThrow(/could not be saved/);
+    expect(fetchMock.mock.calls.some(([u]) => String(u).startsWith("https://api.example"))).toBe(false);
+
+    // Once a save succeeds, calls go through, with one Auth0 refresh in all.
+    expect((await client.invoke(request)).status).toBe(200);
+    expect(persist).toHaveBeenCalledTimes(3);
+    expect(tokenCalls(fetchMock)).toBe(1);
+  });
+
   it("adopts newer persisted tokens instead of refreshing", async () => {
     const fetchMock = upstream("reloaded-access", "unused");
     vi.stubGlobal("fetch", fetchMock);

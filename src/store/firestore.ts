@@ -46,7 +46,9 @@ export function createFirestoreStore(opts: { databaseId: string; projectId?: str
         if (!snap.exists) return;
         const data: DocumentData = { ...patch };
         if (patch.expiresAt !== undefined) data[TTL_FIELD] = ttl(patch.expiresAt);
-        tx.set(ref, data, { merge: true });
+        // update(), not set() with merge: a patched field replaces the old value whole, so a new `state` map does
+        // not keep keys of the previous one (merge would, and ignoreUndefinedProperties drops a cleared projectName).
+        tx.update(ref, data);
       });
     },
   };
