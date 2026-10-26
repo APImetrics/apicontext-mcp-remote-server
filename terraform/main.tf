@@ -380,7 +380,7 @@ resource "google_service_account" "github_deployer" {
 resource "google_iam_workload_identity_pool" "github" {
   count                     = local.github_releases ? 1 : 0
   workload_identity_pool_id = "${var.service_name}-github"
-  display_name              = "GitHub Actions (${var.service_name})"
+  display_name              = "GitHub (${var.service_name})" # display names are limited to 32 characters
   depends_on                = [google_project_service.apis]
 }
 
