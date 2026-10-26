@@ -10,6 +10,9 @@ deployers = [
   "user:neil.gall@apicontext.com",
 ]
 
+# The GitHub repository whose Actions workflow releases pushes to main (.github/workflows/deploy.yml)
+github_repository = "APImetrics/apicontext-mcp-remote-server"
+
 # Auth0 and API settings default to the QC values (terraform/variables.tf); override here for another environment.
 # auth0_domain    = "qc-auth.apimetrics.io"
 # auth0_client_id = "..."

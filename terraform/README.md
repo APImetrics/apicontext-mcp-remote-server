@@ -22,6 +22,7 @@ terraform output dns_record                      # then add that A record in Clo
   `build_config` stamps), so `terraform apply` never rolls a release back. Everything else on the service is drift
   that `terraform plan` will show.
 - `deploy.sh` reads where to release to from `../deploy.env`, or from `terraform output deploy_env` when there is none.
+  The GitHub workflow copies `../deploy.env.example`, which holds the QC values, into place before running it.
 
 ## Things to know
 - **Firestore, as a named database.** The project's `(default)` database is in Datastore mode (the APImetrics
@@ -62,5 +63,10 @@ terraform output dns_record                      # then add that A record in Clo
 - **Cloud Build** runs as the project's default compute service account, which gets `roles/run.builder`, as the Cloud
   Run source-deploy docs require. Deployers get `roles/run.sourceDeveloper`, `roles/serviceusage.serviceUsageConsumer`
   and `roles/iam.serviceAccountUser` on the runtime service account.
-- **Not covered:** releases from GitHub Actions (the dashboard's optional Workload Identity Federation
-  block was left out and can be copied back when wanted), the Cloudflare DNS record, and creating the project.
+- **Releases from GitHub Actions** (7b, copied back from the dashboard's optional block): with `github_repository`
+  set, a push to that repository's `main` runs `../.github/workflows/deploy.yml`, which signs in through its own
+  Workload Identity pool (`<service_name>-github`, since the dashboard already owns the pool called `github` in this
+  project) as `<service_name>-deployer`, a member of the same deployer bindings as the people in `deployers`. The
+  workflow has the provider and account names written in; `terraform output github_workflow` shows what they
+  must be.
+- **Not covered:** the Cloudflare DNS record, and creating the project.

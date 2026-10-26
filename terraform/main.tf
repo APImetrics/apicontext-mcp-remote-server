@@ -5,7 +5,7 @@
 #   4. Firestore: a Native-mode database for OAuth clients, grants, tokens and sessions, expiring by TTL
 #   5. the Cloud Run service: one always-on copy, reading the secrets, open to the internet (it does its own OAuth)
 #   6. the public address: a global HTTPS load balancer on var.domain with a Google-managed certificate
-#   7. who may release new versions with deploy.sh
+#   7. who may release new versions with deploy.sh, and the GitHub Actions identity that releases merges to main
 #   8. a budget alert (optional)
 # Releases are NOT done here: deploy.sh builds the code and points the service at the new image (step 5 ignores
 # image changes so Terraform never rolls a release back).
@@ -21,6 +21,11 @@ data "google_project" "this" {
 locals {
   compute_default_sa = "serviceAccount:${data.google_project.this.number}-compute@developer.gserviceaccount.com"
   mcp_server_host    = "https://${var.domain}"
+  # GitHub Actions releases (7b): the workflow acts as this service account. Its address is spelled out rather than
+  # read from the resource so it can be a for_each key before the account exists.
+  github_releases    = var.github_repository != ""
+  github_deployer_sa = "serviceAccount:${var.service_name}-deployer@${var.project_id}.iam.gserviceaccount.com"
+  deployer_members   = concat(var.deployers, local.github_releases ? [local.github_deployer_sa] : [])
 }
 
 # ---------- 1. Google services ----------
@@ -33,6 +38,8 @@ resource "google_project_service" "apis" {
     "firestore.googleapis.com",
     "compute.googleapis.com", # the load balancer, and the default build identity that Cloud Build uses
     "iam.googleapis.com",
+    "iamcredentials.googleapis.com", # GitHub Actions releases: the workflow's token is exchanged for the deployer's
+    "sts.googleapis.com",            # (Workload Identity Federation, step 7b)
     "cloudresourcemanager.googleapis.com",
     "serviceusage.googleapis.com",
   ])
@@ -335,22 +342,70 @@ resource "google_compute_global_forwarding_rule" "http" {
 }
 
 # ---------- 7. Who may release with deploy.sh ----------
+# The people in var.deployers, plus the GitHub Actions deployer (7b) when github_repository is set.
 resource "google_project_iam_member" "deployer" {
   for_each = {
-    for pair in setproduct(var.deployers, ["roles/run.sourceDeveloper", "roles/serviceusage.serviceUsageConsumer"]) :
+    for pair in setproduct(local.deployer_members, ["roles/run.sourceDeveloper", "roles/serviceusage.serviceUsageConsumer"]) :
     "${pair[0]} ${pair[1]}" => { member = pair[0], role = pair[1] }
   }
-  project = var.project_id
-  role    = each.value.role
-  member  = each.value.member
+  project    = var.project_id
+  role       = each.value.role
+  member     = each.value.member
+  depends_on = [google_service_account.github_deployer]
 }
 
 # A release runs the service as the server's identity, which needs this permission on that identity
 resource "google_service_account_iam_member" "deployer_acts_as_runtime" {
-  for_each           = toset(var.deployers)
+  for_each           = toset(local.deployer_members)
   service_account_id = google_service_account.runtime.name
   role               = "roles/iam.serviceAccountUser"
   member             = each.value
+  depends_on         = [google_service_account.github_deployer]
+}
+
+# ---------- 7b. Releases from GitHub Actions ----------
+# On a push to main, .github/workflows/deploy.yml runs deploy.sh. It signs in to Google Cloud with a short-lived
+# token GitHub issues for that workflow run (Workload Identity Federation): no key is created or stored anywhere.
+# Only runs of the named repository on its main branch are accepted, and they act as the deployer account, which has
+# exactly the deployer permissions above. The pool and account are named after the service because the compliance
+# dashboard already owns a pool called "github" and an account called "github-deployer" in this project.
+resource "google_service_account" "github_deployer" {
+  count        = local.github_releases ? 1 : 0
+  account_id   = "${var.service_name}-deployer"
+  display_name = "GitHub Actions releases (${var.service_name})"
+  description  = "Used by the deploy workflow in ${var.github_repository} to release the MCP server. No key."
+  depends_on   = [google_project_service.apis]
+}
+
+resource "google_iam_workload_identity_pool" "github" {
+  count                     = local.github_releases ? 1 : 0
+  workload_identity_pool_id = "${var.service_name}-github"
+  display_name              = "GitHub Actions (${var.service_name})"
+  depends_on                = [google_project_service.apis]
+}
+
+resource "google_iam_workload_identity_pool_provider" "github" {
+  count                              = local.github_releases ? 1 : 0
+  workload_identity_pool_id          = google_iam_workload_identity_pool.github[0].workload_identity_pool_id
+  workload_identity_pool_provider_id = "github"
+  display_name                       = "GitHub"
+  attribute_mapping = {
+    "google.subject"       = "assertion.sub"
+    "attribute.repository" = "assertion.repository"
+    "attribute.ref"        = "assertion.ref"
+  }
+  # Only this repository, and only its main branch (a pull request or another branch gets nothing)
+  attribute_condition = "assertion.repository == \"${var.github_repository}\" && assertion.ref == \"refs/heads/main\""
+  oidc {
+    issuer_uri = "https://token.actions.githubusercontent.com"
+  }
+}
+
+resource "google_service_account_iam_member" "github_acts_as_deployer" {
+  count              = local.github_releases ? 1 : 0
+  service_account_id = google_service_account.github_deployer[0].name
+  role               = "roles/iam.workloadIdentityUser"
+  member             = "principalSet://iam.googleapis.com/${google_iam_workload_identity_pool.github[0].name}/attribute.repository/${var.github_repository}"
 }
 
 # ---------- 8. Budget alert (optional) ----------

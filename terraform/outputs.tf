@@ -31,3 +31,11 @@ output "deploy_env" {
     SERVICE=${var.service_name}
   EOT
 }
+
+output "github_workflow" {
+  description = "With github_repository set: the values .github/workflows/deploy.yml signs in with (it has them written in; check them against this after a change)."
+  value = local.github_releases ? {
+    workload_identity_provider = google_iam_workload_identity_pool_provider.github[0].name
+    service_account            = google_service_account.github_deployer[0].email
+  } : {}
+}

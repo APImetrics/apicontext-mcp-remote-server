@@ -1,0 +1,51 @@
+# Release to Cloud Run (QC) on every push to main: the same ./deploy.sh a person runs, so the checks (workflow build,
+# typecheck, tests) gate the release here too. The job signs in to Google Cloud with the short-lived token GitHub
+# issues for the run (Workload Identity Federation): no key is stored anywhere. Only runs of this repository's main
+# branch are accepted, and they act as the deployer service account, which has exactly a deployer's permissions.
+# Both are made by ./terraform (`github_repository`); `terraform output github_workflow` prints the values below.
+name: Release to Cloud Run (QC)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# One release at a time, in order: a second push waits rather than racing the first.
+concurrency:
+  group: release-qc
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Authenticate with Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/492675844924/locations/global/workloadIdentityPools/apicontext-mcp-qc-github/providers/github
+          service_account: apicontext-mcp-qc-deployer@apimetrics-qc.iam.gserviceaccount.com
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Release
+        # deploy.env.example holds the QC values (project, region, service); deploy.env itself is git-ignored.
+        run: |
+          cp deploy.env.example deploy.env
+          ./deploy.sh

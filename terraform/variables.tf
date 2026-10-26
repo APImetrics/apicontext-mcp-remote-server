@@ -56,6 +56,12 @@ variable "deployers" {
   default     = []
 }
 
+variable "github_repository" {
+  description = "Optional: the GitHub repository (owner/name) whose Actions workflow releases on pushes to main, e.g. APImetrics/apicontext-mcp-remote-server. Terraform then lets that repository's workflow sign in to Google Cloud without any stored key (Workload Identity Federation) as a deployer; `terraform output github_workflow` prints the values .github/workflows/deploy.yml uses. Empty = no GitHub releases."
+  type        = string
+  default     = ""
+}
+
 variable "min_instances" {
   description = "Copies of the service kept running. Live MCP session transports are in the process (grants and project selection are in Firestore), so keep this at 1 and max_instances at 1 unless clients re-initializing after a 404 is acceptable."
   type        = number

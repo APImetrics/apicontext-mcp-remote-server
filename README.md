@@ -271,7 +271,7 @@ npm run build:workflows && npm run typecheck && npm test
 # the Auth0 app must allow http://localhost:8787/callback)
 npm run dev
 
-# Hosting (once): see § Hosting on Google Cloud Run. Each release:
+# Hosting (once): see § Hosting on Google Cloud Run. A push to main releases itself (GitHub Actions); by hand:
 ./deploy.sh
 
 claude mcp add --transport http apimetrics-qc https://mcp-qc.apimetrics.io/mcp
@@ -314,6 +314,15 @@ terraform output dns_record      # add this A record in Cloudflare, DNS only (gr
 # Each release (typecheck and tests first; nothing is released if one fails)
 ./deploy.sh --check              # what would be released, and to where
 ./deploy.sh
+```
+
+Every push to `main` is released the same way by `.github/workflows/deploy.yml`, which runs `deploy.sh` on a GitHub
+runner. The runner signs in to Google Cloud with a short-lived token GitHub issues for that run (Workload Identity
+Federation, `terraform/` with `github_repository` set), so no key is stored in GitHub; only this repository's `main`
+branch is accepted, acting as the deployer service account. The job can also be started by hand from the Actions
+tab (*Run workflow*).
+
+```bash
 ```
 
 `npm run pull:spec` refreshes the pinned OpenAPI snapshot. Rebuild afterwards:
