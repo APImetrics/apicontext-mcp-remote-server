@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { request as httpsRequest } from "node:https";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 import { OAuthClientMetadataSchema, type OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 
 /**
@@ -97,17 +97,30 @@ async function publicAddressOf(hostname: string, resolve: (hostname: string) => 
   return addresses[0];
 }
 
+/**
+ * A DNS lookup that always answers with `address`, in whichever shape the
+ * socket asks for: a list of records when it passes `all: true` (Node's
+ * automatic address-family selection does), else a single address and family.
+ */
+export function pinnedLookup(address: string): LookupFunction {
+  const family = isIP(address);
+  return (_hostname, options, callback) => {
+    if (options.all) (callback as (err: Error | null, addresses: { address: string; family: number }[]) => void)(null, [{ address, family }]);
+    else (callback as (err: Error | null, address: string, family: number) => void)(null, address, family);
+  };
+}
+
 /** GET over HTTPS, connected to `address` but with the URL's host name for SNI, certificate checking and the Host header. */
-function pinnedGet(url: URL, address: string): Promise<{ status: number; body: string }> {
+export function pinnedGet(url: URL, address: string): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const family = isIP(address);
     const req = httpsRequest(
       url,
       {
         method: "GET",
         headers: { accept: "application/json" },
         signal: AbortSignal.timeout(TIMEOUT_MS),
-        lookup: (_host, _opts, cb) => (cb as (err: Error | null, address: string, family: number) => void)(null, address, family),
+        family: isIP(address), // one family, so the socket does not try both and need a list of answers
+        lookup: pinnedLookup(address),
       },
       (res) => {
         const declared = Number(res.headers["content-length"] ?? "0");
