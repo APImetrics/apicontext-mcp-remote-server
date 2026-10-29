@@ -1,7 +1,8 @@
 node_modules/
-.wrangler/
-.dev.vars
-.dev.vars.*
+
+.env
+.env.*
+!.env.example
 dist/
 *.log
 .DS_Store
@@ -9,3 +10,14 @@ dist/
 src/generated/
 # Local Claude Code settings
 .claude/
+# hosting settings for ./deploy.sh (not secret, but local to whoever deploys)
+deploy.env
+# terraform: state holds the Auth0 client secret; providers are downloaded by `terraform init`
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+terraform/*.auto.tfvars
+terraform/crash.log
+# jetbrains IDEs
+.idea/

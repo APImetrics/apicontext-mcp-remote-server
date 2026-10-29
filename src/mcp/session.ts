@@ -1,0 +1,108 @@
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import type { Env, GrantState, Props } from "../types";
+import type { GrantRecord } from "../store/types";
+import type { ApimOAuthProvider } from "../auth/provider";
+import { ApiClient, type TokenHolder } from "../api/client";
+import { registerCoreTools } from "./coreTools";
+import { registerDiscoveryTools } from "./discoveryTools";
+import { registerWorkflowTools } from "./workflowTools";
+import { registerApplyTools } from "./applyTools";
+
+export const SERVER_VERSION = "0.5.0";
+
+/** What the session tools need from a session (src/mcp/coreTools.ts). */
+export interface CoreSession {
+  readonly user: { userId: string; email?: string; name?: string };
+  getProjectId(): string | undefined;
+  getProjectName(): string | undefined;
+  /** Resolves once the selection is saved on the grant; rejects, leaving the selection unchanged, if it cannot be. */
+  setProject(projectId: string, projectName?: string): Promise<void>;
+}
+
+/**
+ * The upstream token holders of the grants with live sessions in this process,
+ * one per grant. Sessions on the same grant share a holder, so a refresh by
+ * one is seen by the others and only one refresh runs at a time (ApiClient).
+ */
+export class GrantTokenRegistry {
+  private readonly holders = new Map<string, TokenHolder>();
+
+  /** The holder for a grant, created from (or, if the stored tokens are newer, updated with) the grant's props. */
+  acquire(grantId: string, props: Props): TokenHolder {
+    const stored = { accessToken: props.accessToken, refreshToken: props.refreshToken, expiresAt: props.expiresAt };
+    const holder = this.holders.get(grantId);
+    if (!holder) {
+      this.holders.set(grantId, stored);
+      return stored;
+    }
+    if (stored.expiresAt > holder.expiresAt) Object.assign(holder, stored, { unsaved: false });
+    return holder;
+  }
+
+  /** Forget a grant's holder; called when its last session in this process is gone. */
+  release(grantId: string): void {
+    this.holders.delete(grantId);
+  }
+}
+
+/**
+ * One MCP session: an McpServer with the tools registered for one grant. The
+ * selected project and refreshed upstream tokens are written through to the
+ * grant, so a later session on the same grant (after a restart, or from a
+ * second client window) starts where this one left off, and a rotated Auth0
+ * refresh token is never reused. This is the only layer that knows about MCP.
+ */
+export class McpSession implements CoreSession {
+  readonly server: McpServer;
+  private state: GrantState;
+
+  constructor(
+    env: Env,
+    private readonly provider: ApimOAuthProvider,
+    private readonly grantId: string,
+    grant: GrantRecord,
+    private readonly props: Props,
+    tokens: TokenHolder,
+  ) {
+    this.state = { ...grant.state };
+    this.server = new McpServer({
+      name: "apicontext-mcp",
+      version: SERVER_VERSION,
+      title: "APIcontext",
+      websiteUrl: "https://apicontext.com",
+      icons: [{ src: `${env.MCP_SERVER_HOST}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] }],
+    });
+
+    const api = new ApiClient(env, tokens, {
+      persist: (t) => provider.saveProps(grantId, { ...props, accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt }),
+      reload: async () => {
+        const loaded = await provider.loadGrant(grantId);
+        if (!loaded) return undefined;
+        const { accessToken, refreshToken, expiresAt } = loaded.props;
+        return { accessToken, refreshToken, expiresAt };
+      },
+    });
+    registerCoreTools(this.server, this, api);
+    registerWorkflowTools(this.server, this, api);
+    registerApplyTools(this.server, this, api);
+    registerDiscoveryTools(this.server);
+  }
+
+  get user(): { userId: string; email?: string; name?: string } {
+    return { userId: this.props.userId, email: this.props.email, name: this.props.name };
+  }
+
+  getProjectId(): string | undefined {
+    return this.state.projectId;
+  }
+
+  getProjectName(): string | undefined {
+    return this.state.projectName;
+  }
+
+  async setProject(projectId: string, projectName?: string): Promise<void> {
+    const state = { ...this.state, projectId, projectName };
+    await this.provider.saveState(this.grantId, state);
+    this.state = state;
+  }
+}

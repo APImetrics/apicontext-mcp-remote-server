@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Validator } from "@cfworker/json-schema";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -166,6 +167,15 @@ describe("MCP surface", () => {
     expect(res.isError, JSON.stringify(env?.error)).toBeFalsy();
     expect(env.status).toBe("ok");
     expect(env.lineage.projectId).toBe("p1");
+
+    // Strict clients (the APImetrics MCP agent's fastmcp client) validate structuredContent against the
+    // published outputSchema and fail the call on any mismatch, which the SDK's own client does not do.
+    // Paginated steps add `page` to lineage.operations; the schema must declare it (DS-6196).
+    const { tools } = await client.listTools();
+    const outputSchema = tools.find((t) => t.name === name)!.outputSchema!;
+    const { valid, errors } = new Validator(outputSchema as any, "7", false).validate(env);
+    expect(errors.map((e) => `${e.instanceLocation}: ${e.error}`), name).toEqual([]);
+    expect(valid).toBe(true);
   }, 15_000);
 
   it("plans from inventory calls only, merging paginated monitors", async () => {

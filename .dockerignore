@@ -1,0 +1,18 @@
+# What the container build must not see. Secrets come from Secret Manager instead.
+# Everything is excluded first; only the files the Dockerfile copies are let back in. Kept identical to .gcloudignore.
+*
+!Dockerfile
+!.dockerignore
+!package.json
+!package-lock.json
+!tsconfig.json
+!tsconfig.node.json
+!scripts/
+!scripts/**
+!sources/
+!sources/**
+!workflows/
+!workflows/**
+!src/
+!src/**
+src/generated/

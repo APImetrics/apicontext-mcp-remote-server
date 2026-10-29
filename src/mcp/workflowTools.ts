@@ -82,8 +82,19 @@ function envelopeShape(wf: ManifestWorkflow): Record<string, z.ZodType> {
       specVersion: z.string(),
       executedAt: z.string(),
       executionId: z.string(),
+      // Mirrors OperationLineage: paginated steps add `page`, the apply tool adds `mutation` and `actionId`.
+      // Clients that validate structuredContent against this schema (the APImetrics MCP agent does) reject
+      // an envelope carrying a property the schema does not declare.
       operations: z.array(
-        z.object({ stepId: z.string(), operationId: z.string(), status: z.number(), attempt: z.number() }),
+        z.object({
+          stepId: z.string(),
+          operationId: z.string(),
+          status: z.number(),
+          attempt: z.number(),
+          page: z.number().int().optional(),
+          mutation: z.boolean().optional(),
+          actionId: z.string().optional(),
+        }),
       ),
       sourceIds: z.record(z.string(), z.unknown()),
     }),

@@ -10,7 +10,7 @@ build time against a pinned OpenAPI snapshot.
 > operations in the pinned OpenAPI document produces a correctly described MCP
 > tool that executes against APIcontext **without workflow-specific TypeScript**.
 
-First target: **QC** at `https://mcp-qc.apicontext.com`.
+First target: **QC** at `https://mcp-qc.apimetrics.io`.
 
 ## Architecture — four separated layers
 
@@ -19,9 +19,9 @@ First target: **QC** at `https://mcp-qc.apicontext.com`.
 | OAuth + MCP-session auth | `src/index.ts`, `src/auth/` | Auth0, OAuth provider, grant props |
 | APIcontext transport | `src/api/client.ts` | Bearer token, `Apimetrics-Project-Id`, timeouts, size caps |
 | Arazzo execution | `src/arazzo/` | the manifest and an `OperationInvoker` interface — nothing else |
-| MCP registration/presentation | `src/mcp/` | MCP SDK, Durable Object session, envelope rendering |
+| MCP registration/presentation | `src/mcp/` | MCP SDK, one session per grant, envelope rendering |
 
-The executor never sees OAuth, MCP or Durable Objects; the transport never
+The executor never sees OAuth, MCP or sessions; the transport never
 knows which workflow is running.
 
 ## Build time: compile, don't interpret
@@ -243,33 +243,86 @@ Before submitting to the Claude Connectors Directory, fill in:
 | Tagline (≤55 chars) | *Monitoring evidence and setup for APIs and web journeys* |
 | Description (≤2,000 chars) | Draft from the Tool surface section above |
 | Categories | Developer tools · Monitoring / Observability |
-| Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apicontext.com`) |
+| Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apimetrics.io`) |
 | Privacy policy | `/privacy` is a **placeholder** — replace with the published policy URL |
 | Support contact | support@apicontext.com (confirm) |
 | Icon | `/icon.svg` placeholder — replace with the brand mark (PNG 256×256 recommended) |
 | Screenshots | recent_failures → result_detail → run_and_collect flow |
 
 Operational notes for review: refreshed Auth0 tokens are persisted in the
-session's Durable Object, so refresh-token rotation can be enabled; nothing is
+grant in Firestore, so refresh-token rotation can be enabled; nothing is
 deleted by any tool; `apply_monitoring_plan` is the only configuration write
 and requires a reviewed `planHash`.
 
 ## Develop & deploy
 
+The server is a Node application (Express, the MCP SDK's OAuth router and
+streamable HTTP transport) hosted on Google Cloud Run behind
+`mcp-qc.apimetrics.io`, with OAuth clients, grants, tokens and the selected
+project in Firestore (`src/store/`). It is its own OAuth 2.1 authorization
+server for MCP clients (dynamic registration, PKCE, opaque tokens, refresh
+rotation) and delegates the login itself to Auth0 (`src/auth/`).
+
 ```bash
 npm install
 npm run build:workflows && npm run typecheck && npm test
 
-# Local server (needs .dev.vars with AUTH0_CLIENT_SECRET, COOKIE_ENCRYPTION_KEY,
-# MCP_SERVER_HOST=http://localhost:8787; the Auth0 app allows localhost:8787/callback)
+# Local server on http://localhost:8787 with everything in memory (cp .env.example .env and fill it in;
+# the Auth0 app must allow http://localhost:8787/callback)
 npm run dev
 
-# Deploy to QC (needs `wrangler login` or CLOUDFLARE_API_TOKEN)
-npm run deploy
-npx wrangler secret put AUTH0_CLIENT_SECRET
-npx wrangler secret put COOKIE_ENCRYPTION_KEY    # openssl rand -hex 32
+# Hosting (once): see § Hosting on Google Cloud Run. A push to main releases itself (GitHub Actions); by hand:
+./deploy.sh
 
-claude mcp add --transport http apicontext-qc https://mcp-qc.apicontext.com/mcp
+claude mcp add --transport http apimetrics-qc https://mcp-qc.apimetrics.io/mcp
+```
+
+Settings come from the environment (`src/config.ts`): `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_AUDIENCE`,
+`API_BASE_URL`, `MCP_SERVER_HOST`, the secrets `AUTH0_CLIENT_SECRET` and `GRANT_ENCRYPTION_KEY` (32 bytes as hex,
+encrypts the stored Auth0 tokens), and optionally `SESSION_STORE` (`firestore`, or `memory` for local work),
+`FIRESTORE_DATABASE`, `PORT` and `TRUST_PROXY_HOPS`.
+
+What a grant stores: the user's identity and Auth0 tokens (encrypted), the scopes, and the selected project. Access
+tokens last an hour, refresh tokens and grants 30 days from last use, authorization codes and pending logins five
+minutes, and a public client's registration as long as its newest grant; every record carries an expiry and
+Firestore's TTL policies remove it. A client is either a dynamic registration or a client ID metadata document
+(SEP-991: an HTTPS `client_id` whose host must resolve only to public addresses, fetched over a connection pinned
+to one of those addresses, no redirects, 64 KB cap, cached for an hour; `src/auth/cimd.ts`). Authorization codes
+are consumed atomically, so a concurrent second use gets `invalid_grant`. Refresh tokens rotate and the used one
+is kept, marked: presenting it again, at once or later, is a replay and revokes the grant, so the successor and
+every access token on it stop working and the user signs in again; revoking a refresh token at `/revoke` ends the
+grant the same way. Live
+MCP sessions are kept in the process, so the service runs as one copy; a
+client whose session is gone after a restart gets 404 and re-initializes, with its project still selected because
+that lives on the grant. A session id is only honoured with a token of the grant that opened it. Sessions on the
+same grant share one set of Auth0 tokens and one refresh at a time, and the rotated refresh token is saved before
+the tool call that triggered the refresh completes.
+
+### Hosting on Google Cloud Run
+
+`terraform/` builds the hosting (secrets, service account, Firestore database and TTL policies, the Cloud Run
+service, the load balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases
+the code to it with `gcloud run deploy --source .` using the `Dockerfile`. The DNS record is added by hand in
+Cloudflare.
+
+```bash
+# Once: the state bucket (commands in terraform/versions.tf), then the hosting
+cd terraform && terraform init
+TF_VAR_auth0_client_secret='…' terraform apply
+terraform output dns_record      # add this A record in Cloudflare, DNS only (grey cloud)
+
+# Each release (typecheck and tests first; nothing is released if one fails)
+./deploy.sh --check              # what would be released, and to where
+./deploy.sh
+```
+
+Every push to `main` is released the same way by `.github/workflows/deploy.yml`, which runs `deploy.sh` on a GitHub
+runner. The runner signs in to Google Cloud with a short-lived token GitHub issues for that run (Workload Identity
+Federation, `terraform/` with `github_repository` set), so no key is stored in GitHub; only this repository's `main`
+branch is accepted, acting as the deployer service account. The job can also be started by hand from the Actions
+tab (*Run workflow*).
+
+```bash
 ```
 
 `npm run pull:spec` refreshes the pinned OpenAPI snapshot. Rebuild afterwards:

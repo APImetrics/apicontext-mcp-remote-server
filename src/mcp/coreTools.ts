@@ -3,7 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ApiClient } from "../api/client";
 import { TransportError } from "../arazzo/errors";
 import { DEFAULT_LIMITS } from "../arazzo/limits";
-import type { ApimMcpAgent } from "./agent";
+import type { CoreSession } from "./session";
 
 interface ProjectAccess {
   access_level?: string;
@@ -22,7 +22,7 @@ const text = (obj: unknown, isError = false): ToolResult => ({
  * never implicit — workflows that need a project fail with PROJECT_NOT_SELECTED
  * until select_project has been called.
  */
-export function registerCoreTools(server: McpServer, agent: ApimMcpAgent, api: ApiClient): void {
+export function registerCoreTools(server: McpServer, agent: CoreSession, api: ApiClient): void {
   const listProjects = async (): Promise<{ projectId: string; name?: string; accessLevel?: string }[]> => {
     const res = await api.invoke({
       operationId: "list-account-projects",
@@ -51,7 +51,7 @@ export function registerCoreTools(server: McpServer, agent: ApimMcpAgent, api: A
     async () =>
       text({
         ...agent.user,
-        project: agent.getProjectId() ? { projectId: agent.getProjectId(), name: agent.state?.projectName } : null,
+        project: agent.getProjectId() ? { projectId: agent.getProjectId(), name: agent.getProjectName() } : null,
       }),
   );
 
@@ -85,7 +85,7 @@ export function registerCoreTools(server: McpServer, agent: ApimMcpAgent, api: A
       try {
         const match = (await listProjects()).find((p) => p.projectId === projectId);
         if (!match) return text(`Project "${projectId}" was not found or is not accessible. Call list_projects.`, true);
-        agent.setProject(match.projectId, match.name);
+        await agent.setProject(match.projectId, match.name);
         return text(`Active project: ${match.name ?? match.projectId} (${match.projectId}).`);
       } catch (e) {
         return failure(e);
