@@ -1,0 +1,23 @@
+# Release every push to main to prod (https://mcp.apimetrics.io). A release is a pull request from develop into main;
+# a hotfix merged straight into main is cherry-picked back to develop by create-pr-for-hotfixes.yml.
+name: Release to prod
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  release:
+    # Only main may sign in as prod's deployer (Terraform's Workload Identity condition), so a run started by hand
+    # from another branch is skipped rather than failing at sign-in.
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: prod
+      # The workflows compile against the QC snapshot, and QC runs ahead of prod: stop before releasing anything that
+      # calls an operation prod does not have yet.
+      check_prod_spec: true

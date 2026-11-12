@@ -28,8 +28,8 @@ import type {
 import type { ActionRef, ConfigurationPlan, IdRef, PlanAction } from "../arazzo/transforms/planner/types";
 import { APPLY_LIMITS, type ApplyData, type ApplyLimits, type ApplyOptions, type JournalEntry, type VerificationResult } from "./types";
 
-/** Operation metadata the executor needs beyond what the plan carries. */
-const ROUTES: Record<string, { method: string; path: string }> = {
+/** Operation metadata the executor needs beyond what the plan carries. Exported for scripts/check-spec.ts. */
+export const ROUTES: Record<string, { method: string; path: string }> = {
   "create-call": { method: "POST", path: "/api/2/calls/" },
   "update-call": { method: "PUT", path: "/api/2/calls/{call_id}/" },
   "get-call": { method: "GET", path: "/api/2/calls/{call_id}/" },

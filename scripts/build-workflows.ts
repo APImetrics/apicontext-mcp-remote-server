@@ -4,29 +4,15 @@
  *   src/generated/operations.json  (compact index for the discovery tools)
  * Exits non-zero with file › workflow › step › reason on any unsupported input.
  */
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { compile, CompileError } from "./compile";
+import { loadCompileInput, ROOT } from "./compile-input";
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SPEC = join(ROOT, "sources", "apimetrics.qc.openapi.json");
-const ALLOWLIST = join(ROOT, "sources", "read-only-operations.json");
-const WORKFLOWS = join(ROOT, "workflows");
 const OUT_DIR = join(ROOT, "src", "generated");
 
-const files = (await readdir(WORKFLOWS)).filter((f) => f.endsWith(".arazzo.yaml")).sort();
-const documents = await Promise.all(
-  files.map(async (f) => ({ file: `workflows/${f}`, text: await readFile(join(WORKFLOWS, f), "utf8") })),
-);
-const allowlistDoc = JSON.parse(await readFile(ALLOWLIST, "utf8"));
-
 try {
-  const { manifest, operations } = compile({
-    specText: await readFile(SPEC, "utf8"),
-    readOnlyAllowlist: allowlistDoc.operations,
-    documents,
-  });
+  const { manifest, operations } = compile(loadCompileInput());
   await mkdir(OUT_DIR, { recursive: true });
   await writeFile(join(OUT_DIR, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   await writeFile(join(OUT_DIR, "operations.json"), `${JSON.stringify(operations)}\n`);

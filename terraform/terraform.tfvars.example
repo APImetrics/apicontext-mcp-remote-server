@@ -1,23 +1,16 @@
-# Copy to terraform.tfvars (git-ignored) and fill in. The Auth0 client secret is better passed on the command line:
+# Copy to terraform.tfvars (git-ignored) and fill in. Which environment you are building is the Terraform workspace
+# (`terraform workspace select qc` or `prod`); its project, region, domain, Auth0 and API settings are in
+# environments.tf, not here. The Auth0 client secret is better passed on the command line:
 #   TF_VAR_auth0_client_secret=... terraform apply
+# One terraform.tfvars serves both workspaces.
 
-project_id = "apimetrics-qc"         # must exist, with billing linked
-region     = "europe-west2"          # London
-domain     = "mcp-qc.apimetrics.io" # DNS in Cloudflare, added by hand from `terraform output dns_record`
-
-# Who may release new versions with deploy.sh
-deployers = [
-  "user:neil.gall@apicontext.com",
-]
-
-# The GitHub repository whose Actions workflow releases pushes to main (.github/workflows/deploy.yml)
-github_repository = "APImetrics/apicontext-mcp-remote-server"
-
-# Auth0 and API settings default to the QC values (terraform/variables.tf); override here for another environment.
-# auth0_domain    = "qc-auth.apimetrics.io"
-# auth0_client_id = "..."
-# auth0_audience  = "https://client.apimetrics.io"
-# api_base_url    = "https://qc-client.apimetrics.io"
+# Who may release new versions with deploy.sh, besides GitHub Actions, per environment
+deployers = {
+  qc = [
+    "user:neil.gall@apicontext.com",
+  ]
+  prod = []
+}
 
 # Optional: budget alert
 # billing_account    = "XXXXXX-XXXXXX-XXXXXX"

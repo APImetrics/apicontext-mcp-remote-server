@@ -1,0 +1,130 @@
+name: Create PR of hotfixes from main into develop
+on:
+  pull_request:
+    branches:
+      - main
+    types: ["closed"]
+
+permissions:
+  contents: read
+
+jobs:
+  cherry_pick_into_develop:
+    if: github.event.pull_request.merged == true && github.event.pull_request.head.ref != 'develop'
+    runs-on: ubuntu-latest
+    name: cherry_pick_into_develop
+    steps:
+      - name: Generate access token
+        id: generate-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.ACTIONS_APP_ID }}
+          private-key: ${{ secrets.ACTIONS_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: |
+            ${{ github.event.repository.name }}
+
+      - name: Check out the repo
+        uses: actions/checkout@v4
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
+          fetch-depth: 0  # Get full history for cherry-picking
+
+      - name: Cherry pick into develop
+        id: cherry_pick
+        # Cherry-picks the hotfix's merge commit onto develop and opens a PR
+        # for it, reusing the hotfix PR's title, body and labels. -m 1 diffs
+        # the merge against main; -X theirs resolves conflicts in favour of the
+        # hotfix. An empty pick means the hotfix is already on develop, so
+        # nothing is opened and pr_number is left empty.
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          # Passed as environment variables, not interpolated into the script,
+          # so that a PR title or body cannot inject shell.
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+
+          BRANCH="cherry-pick-develop-${MERGE_SHA}"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git fetch --no-tags origin develop
+          git checkout -b "$BRANCH" origin/develop
+
+          set +e
+          CHERRY_PICK_OUTPUT=$(git cherry-pick -m 1 -X theirs "$MERGE_SHA" 2>&1)
+          CHERRY_PICK_RC=$?
+          set -e
+          # Indented so that no line of git output -- which carries the hotfix
+          # PR's title -- can be read as a ::workflow command.
+          sed 's/^/  /' <<<"$CHERRY_PICK_OUTPUT"
+
+          if [ "$CHERRY_PICK_RC" -ne 0 ]; then
+            if grep -q 'The previous cherry-pick is now empty' <<<"$CHERRY_PICK_OUTPUT"; then
+              git cherry-pick --quit
+              echo "::notice::${MERGE_SHA} is already on develop; nothing to cherry-pick."
+              exit 0
+            fi
+            git cherry-pick --abort || true
+            echo "::error::Could not cherry-pick ${MERGE_SHA} onto develop. Open the develop PR by hand."
+            exit 1
+          fi
+
+          # A re-run repeats the cherry-pick, so the branch and its PR may
+          # already exist -- from a run that died after the push, or one where
+          # only auto-merge failed. The branch name embeds the merge sha, so it
+          # belongs to this hotfix alone and nothing else ever writes to it:
+          # force the push, and reuse the open PR rather than opening a second.
+          git push --force -u origin "$BRANCH"
+
+          PR_NUMBER=$(gh pr list --head "$BRANCH" --base develop --state open \
+            --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUMBER" ]; then
+            gh pr create --base develop --head "$BRANCH" \
+              --title "$PR_TITLE" --body "$PR_BODY"
+            PR_NUMBER=$(gh pr list --head "$BRANCH" --base develop --state open \
+              --json number --jq '.[0].number // empty')
+          fi
+          if [ -z "$PR_NUMBER" ]; then
+            echo "::error::Could not find an open cherry-pick PR for ${BRANCH}."
+            exit 1
+          fi
+          echo "Using PR #${PR_NUMBER}"
+
+          # Labels go on after creation, one at a time: gh fails the whole call
+          # if a single label is missing from the repo, and a label inherited
+          # from the hotfix PR may not exist here. Losing one of those must not
+          # also lose 'cherry-pick'.
+          {
+            echo "cherry-pick"
+            jq -r '.[]' <<<"$PR_LABELS"
+          } | sort -u | while IFS= read -r LABEL; do
+            [ -n "$LABEL" ] || continue
+            # The runner percent-decodes a workflow command's message, so a
+            # label containing %0A could otherwise inject a second command into
+            # the log. Escaping % first makes any such sequence unreachable.
+            SAFE_LABEL=${LABEL//%/%25}
+            SAFE_LABEL=${SAFE_LABEL//$'\r'/%0D}
+            SAFE_LABEL=${SAFE_LABEL//$'\n'/%0A}
+            gh pr edit "$PR_NUMBER" --add-label "$LABEL" \
+              || echo "::warning::Could not apply label '${SAFE_LABEL}' to PR #${PR_NUMBER}"
+          done
+
+          echo "pr_number=${PR_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Enable auto-merge on the cherry-pick PR
+        # Do not close/reopen the PR to trigger CI: the app token already
+        # starts the checks, and the extra event duplicates the check suites,
+        # which leaves the PR permanently blocked.
+        # The app is permitted to merge into develop, so enabling auto-merge
+        # is expected to succeed and a failure here should fail the workflow.
+        if: steps.cherry_pick.outputs.pr_number != ''
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+        run: |
+          gh pr merge "${{ steps.cherry_pick.outputs.pr_number }}" --auto --merge

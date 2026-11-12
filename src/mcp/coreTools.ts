@@ -17,6 +17,9 @@ const text = (obj: unknown, isError = false): ToolResult => ({
   ...(isError ? { isError } : {}),
 });
 
+/** The one API call the core tools make themselves. Exported for scripts/check-spec.ts. */
+export const LIST_PROJECTS = { operationId: "list-account-projects", method: "GET", path: "/api/2/account/projects" } as const;
+
 /**
  * Session tools: identity and explicit project selection. Project selection is
  * never implicit — workflows that need a project fail with PROJECT_NOT_SELECTED
@@ -25,9 +28,7 @@ const text = (obj: unknown, isError = false): ToolResult => ({
 export function registerCoreTools(server: McpServer, agent: CoreSession, api: ApiClient): void {
   const listProjects = async (): Promise<{ projectId: string; name?: string; accessLevel?: string }[]> => {
     const res = await api.invoke({
-      operationId: "list-account-projects",
-      method: "GET",
-      path: "/api/2/account/projects",
+      ...LIST_PROJECTS,
       query: {},
       headers: {},
       signal: AbortSignal.timeout(DEFAULT_LIMITS.stepTimeoutMs),

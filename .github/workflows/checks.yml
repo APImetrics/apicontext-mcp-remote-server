@@ -1,0 +1,39 @@
+# The release checks on every pull request, so a broken build is caught before it reaches develop or main. A pull
+# request into main (a release to prod) also checks that prod's live API has every operation the server calls.
+name: Checks
+
+on:
+  pull_request:
+    branches: [develop, main]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the workflows
+        run: npm run build:workflows
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Check prod's API has every operation the server calls
+        if: github.base_ref == 'main'
+        run: npm run check:spec
