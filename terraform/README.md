@@ -147,7 +147,9 @@ removed.
   `terraform output github_workflow` prints them.
 - **The DNS record** (`dns.tf`) is an A record in the Cloudflare zone `apimetrics.io`, DNS only, pointing at the load
   balancer's address. Terraform needs a Cloudflare API token with Zone → DNS → Edit on that zone, passed as
-  `TF_VAR_cloudflare_api_token`. QC's record was added by hand before; `dns_record_import_id` in `environments.tf`
+  `TF_VAR_cloudflare_api_token`; the one cert-manager uses works, `cloudflare.api_token` in
+  `APIm/infrastructure/conf/<env>/credentials.yml`. It is an account token, so Cloudflare's user-token check
+  (`/user/tokens/verify`) reports it invalid even though it can edit the zone. QC's record was added by hand before; `dns_record_import_id` in `environments.tf`
   names it, and the `import` block in `dns.tf` adopts it on the next apply rather than adding a second one.
 - **The Auth0 applications** are managed in `APIm/infrastructure/auth0` (`mcp.tf`, settings in each environment's
   `conf/<env>/config.yml`); only their client IDs are copied here.
