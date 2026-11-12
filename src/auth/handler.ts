@@ -1,4 +1,5 @@
 import express, { Router } from "express";
+import { rateLimit } from "express-rate-limit";
 import type { ApimOAuthProvider } from "./provider";
 import { LoginError } from "./provider";
 import { ICON_PNG } from "./icon";
@@ -15,7 +16,10 @@ import { ICON_PNG } from "./icon";
 export function authRouter(provider: ApimOAuthProvider): Router {
   const r = Router();
 
-  r.post("/consent", express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
+  // The same allowance per address as the SDK gives /authorize, whose page this form is.
+  const consentLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false });
+
+  r.post("/consent", consentLimit, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
     // A browser names the page a form was posted from; one of ours is the only acceptable answer. (The binding cookie,
     // SameSite=Lax, already stays behind on a cross-site post; this refuses one outright.)
     const origin = req.header("origin");
@@ -36,7 +40,8 @@ export function authRouter(provider: ApimOAuthProvider): Router {
         res.status(400).type("text").send(e.message);
         return;
       }
-      throw e;
+      console.error(JSON.stringify({ event: "consent_failed", message: e instanceof Error ? e.message : String(e) }));
+      res.status(500).type("text").send("Something went wrong recording your answer — please start connecting again");
     }
   });
 

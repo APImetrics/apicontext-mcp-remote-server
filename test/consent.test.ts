@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Request, Response } from "express";
-import { readBinding, setBinding } from "../src/auth/consent";
+import { describeRedirect, readBinding, setBinding } from "../src/auth/consent";
 
 const value = "a".repeat(43);
 const fakeRes = () => {
@@ -23,5 +23,19 @@ describe("login binding cookie", () => {
     expect(readBinding(fakeReq(), false)).toBeUndefined();
     expect(readBinding(fakeReq("mcp_login=short"), false)).toBeUndefined();
     expect(readBinding(fakeReq(`mcp_login=${"!".repeat(43)}`), false)).toBeUndefined();
+  });
+});
+
+describe("the destination the consent page names", () => {
+  it("shows an https redirect's host", () => {
+    expect(describeRedirect("https://claude.ai/api/mcp/auth_callback?x=1")).toBe("claude.ai");
+  });
+  it("calls only loopback addresses an app on this computer", () => {
+    expect(describeRedirect("http://127.0.0.1:33418/cb")).toBe("127.0.0.1:33418 (an app on this computer)");
+    expect(describeRedirect("http://localhost:9999/cb")).toBe("localhost:9999 (an app on this computer)");
+    expect(describeRedirect("http://attacker.example/cb")).toBe("http://attacker.example");
+  });
+  it("shows a redirect with no host in full", () => {
+    expect(describeRedirect("com.example.app:/oauth/cb")).toBe("com.example.app:/oauth/cb");
   });
 });

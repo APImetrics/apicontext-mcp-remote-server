@@ -271,6 +271,8 @@ describe("OAuth 2.1 authorization server", () => {
       expect(page.headers.get("x-frame-options")).toBe("DENY");
       expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
       expect(page.headers.get("cache-control")).toBe("no-store");
+      // no-referrer would make browsers post the form with `Origin: null`, which /consent refuses.
+      expect(page.headers.get("referrer-policy")).toBe("same-origin");
       expect(page.headers.get("set-cookie")).toMatch(/^mcp_login=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
       expect(html).not.toContain("<script>");
       expect(html).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");

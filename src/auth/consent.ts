@@ -56,7 +56,8 @@ export function setPageHeaders(res: Response): void {
     "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'",
     "x-frame-options": "DENY",
     "cache-control": "no-store",
-    "referrer-policy": "no-referrer",
+    // Not no-referrer: under that policy browsers send `Origin: null` with the form post, and /consent refuses it.
+    "referrer-policy": "same-origin",
     "x-content-type-options": "nosniff",
   });
 }
@@ -64,10 +65,16 @@ export function setPageHeaders(res: Response): void {
 const escapeHtml = (s: string): string =>
   s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
-/** Where the user will be sent: the origin is what matters, and the only part shown in full. */
-function describeRedirect(redirectUri: string): string {
+/**
+ * Where the user will be sent: the host is what matters, and the only part shown, except for a loopback address
+ * (a native app on this computer) and a URI with no host at all (a custom scheme), which are shown in full.
+ */
+export function describeRedirect(redirectUri: string): string {
   const u = new URL(redirectUri);
-  return u.protocol === "http:" ? `${u.host} (an app on this computer)` : u.host;
+  if (!u.host) return redirectUri;
+  const loopback = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+  if (loopback) return `${u.host} (an app on this computer)`;
+  return u.protocol === "https:" ? u.host : `${u.protocol}//${u.host}`;
 }
 
 export function consentPage(client: OAuthClientInformationFull, redirectUri: string, loginId: string): string {
