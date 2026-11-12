@@ -9,7 +9,7 @@ resource "cloudflare_dns_record" "mcp" {
   content = google_compute_global_address.lb.address
   ttl     = 1 # automatic
   proxied = false
-  comment = "APIcontext MCP server (${local.env.service_name}); managed by Terraform in APImetrics/apicontext-mcp-remote-server"
+  comment = "${local.env.service_name}: managed by Terraform in APImetrics/apicontext-mcp-remote-server" # Cloudflare allows 100 characters
 }
 
 # QC's record was added by hand before this file managed it. Adopt it, rather than add a second A record, on the
