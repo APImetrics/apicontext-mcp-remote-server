@@ -4,6 +4,12 @@ variable "auth0_client_secret" {
   sensitive   = true
 }
 
+variable "cloudflare_api_token" {
+  description = "Cloudflare API token allowed to edit DNS records in the apimetrics.io zone (Zone → DNS → Edit), for the environment's A record (dns.tf). Pass it as TF_VAR_cloudflare_api_token."
+  type        = string
+  sensitive   = true
+}
+
 variable "deployers" {
   description = "Who may release new versions with deploy.sh, per environment (workspace name → IAM members such as \"user:neil.gall@apicontext.com\"). Keyed by environment so QC release rights never carry over to prod. Whoever runs Terraform as project owner does not need to be listed."
   type        = map(list(string))

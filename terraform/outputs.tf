@@ -9,8 +9,8 @@ output "load_balancer_ip" {
 }
 
 output "dns_record" {
-  description = "The DNS record to add by hand in Cloudflare: DNS only (grey cloud), so Google can validate and issue the certificate."
-  value       = "A  ${local.env.domain}  ->  ${google_compute_global_address.lb.address}"
+  description = "The A record dns.tf keeps in Cloudflare: DNS only (grey cloud), so Google can validate and issue the certificate."
+  value       = "A  ${cloudflare_dns_record.mcp.name}  ->  ${cloudflare_dns_record.mcp.content}"
 }
 
 output "runtime_service_account" {

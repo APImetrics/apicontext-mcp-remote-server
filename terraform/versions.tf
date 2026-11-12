@@ -14,6 +14,10 @@ terraform {
       source  = "hashicorp/random"
       version = ">= 3.6, < 4.0"
     }
+    cloudflare = {
+      source  = "cloudflare/cloudflare"
+      version = ">= 5.0, < 6.0"
+    }
   }
 
   # State lives in this bucket, so more than one person can run Terraform and nothing secret sits on a laptop: the
@@ -32,4 +36,10 @@ terraform {
 provider "google" {
   project = local.env.project_id
   region  = local.env.region
+}
+
+# The DNS record for the environment's domain (dns.tf). The token needs Zone → DNS → Edit on apimetrics.io; pass it as
+# TF_VAR_cloudflare_api_token.
+provider "cloudflare" {
+  api_token = var.cloudflare_api_token
 }

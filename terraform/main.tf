@@ -283,7 +283,7 @@ resource "google_cloud_run_v2_service_iam_member" "public" {
 # Cloud Run cannot map a domain itself in this region, so: a fixed public address, a global HTTPS load balancer that
 # forwards to the service, and a certificate Google issues and renews once the domain's DNS points at the address.
 # Port 80 just redirects to https. The certificate is validated by the name resolving to this address, so the
-# Cloudflare record must be DNS only (grey cloud), not proxied.
+# Cloudflare record (dns.tf) must be DNS only (grey cloud), not proxied.
 resource "google_compute_global_address" "lb" {
   name       = "${local.env.service_name}-lb"
   depends_on = [google_project_service.apis]

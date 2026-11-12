@@ -1,7 +1,7 @@
 # Copy to terraform.tfvars (git-ignored) and fill in. Which environment you are building is the Terraform workspace
 # (`terraform workspace select qc` or `prod`); its project, region, domain, Auth0 and API settings are in
-# environments.tf, not here. The Auth0 client secret is better passed on the command line:
-#   TF_VAR_auth0_client_secret=... terraform apply
+# environments.tf, not here. The two secrets are better passed on the command line:
+#   TF_VAR_cloudflare_api_token=... TF_VAR_auth0_client_secret=... terraform apply
 # One terraform.tfvars serves both workspaces.
 
 # Who may release new versions with deploy.sh, besides GitHub Actions, per environment
