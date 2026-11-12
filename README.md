@@ -10,7 +10,8 @@ build time against a pinned OpenAPI snapshot.
 > operations in the pinned OpenAPI document produces a correctly described MCP
 > tool that executes against APIcontext **without workflow-specific TypeScript**.
 
-First target: **QC** at `https://mcp-qc.apimetrics.io`.
+Hosted in two environments: **QC** at `https://mcp-qc.apimetrics.io` (released from `develop`) and **prod** at
+`https://mcp.apimetrics.io` (released from `main`).
 
 ## Architecture — four separated layers
 
@@ -157,6 +158,12 @@ APIcontext extensions (anything else starting with `x-` is rejected):
 Workflow: add `workflows/<name>.arazzo.yaml`, run `npm run build:workflows`,
 run `npm test`, then deploy. No TypeScript changes are needed.
 
+The snapshot is QC's, and QC runs ahead of prod. `npm run check:spec` checks that prod's live API
+(`https://client.apimetrics.io/openapi.json`, or `API_SPEC_URL`) has every route the server calls (the workflow
+steps, `apply_monitoring_plan` and `list_projects`) at the same method and path; it runs on pull requests into
+`main` and before every prod release, so a workflow that needs a QC-only operation waits in `develop` until prod
+has it.
+
 ## Configuration plan contract (`brand_market_monitoring_setup`)
 
 Input: `brand`, `markets[]{key, name, region, journeys[]{key, label, url}}`,
@@ -243,7 +250,7 @@ Before submitting to the Claude Connectors Directory, fill in:
 | Tagline (≤55 chars) | *Monitoring evidence and setup for APIs and web journeys* |
 | Description (≤2,000 chars) | Draft from the Tool surface section above |
 | Categories | Developer tools · Monitoring / Observability |
-| Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apimetrics.io`) |
+| Setup instructions | "Add `https://mcp.apimetrics.io/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apimetrics.io`) |
 | Privacy policy | `/privacy` is a **placeholder** — replace with the published policy URL |
 | Support contact | support@apicontext.com (confirm) |
 | Icon | `/icon.svg` placeholder — replace with the brand mark (PNG 256×256 recommended) |
@@ -258,7 +265,7 @@ and requires a reviewed `planHash`.
 
 The server is a Node application (Express, the MCP SDK's OAuth router and
 streamable HTTP transport) hosted on Google Cloud Run behind
-`mcp-qc.apimetrics.io`, with OAuth clients, grants, tokens and the selected
+`mcp-qc.apimetrics.io` (QC) and `mcp.apimetrics.io` (prod), with OAuth clients, grants, tokens and the selected
 project in Firestore (`src/store/`). It is its own OAuth 2.1 authorization
 server for MCP clients (dynamic registration, PKCE, opaque tokens, refresh
 rotation) and delegates the login itself to Auth0 (`src/auth/`).
@@ -271,10 +278,12 @@ npm run build:workflows && npm run typecheck && npm test
 # the Auth0 app must allow http://localhost:8787/callback)
 npm run dev
 
-# Hosting (once): see § Hosting on Google Cloud Run. A push to main releases itself (GitHub Actions); by hand:
+# Hosting (once per environment): see § Hosting on Google Cloud Run. Pushes to develop (QC) and main (prod) release
+# themselves (GitHub Actions); by hand, with deploy.env pointing at the environment:
 ./deploy.sh
 
 claude mcp add --transport http apimetrics-qc https://mcp-qc.apimetrics.io/mcp
+claude mcp add --transport http apimetrics https://mcp.apimetrics.io/mcp
 ```
 
 Settings come from the environment (`src/config.ts`): `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_AUDIENCE`,
@@ -305,9 +314,13 @@ service, the load balancer and its certificate; engineer's notes in `terraform/R
 the code to it with `gcloud run deploy --source .` using the `Dockerfile`. The DNS record is added by hand in
 Cloudflare.
 
+Each environment is a Terraform workspace (`qc`, `prod`); its project, region, domain, Auth0 and API settings are in
+`terraform/environments.tf`.
+
 ```bash
-# Once: the state bucket (commands in terraform/versions.tf), then the hosting
+# Once per environment: the state bucket (commands in terraform/versions.tf), then the hosting
 cd terraform && terraform init
+terraform workspace select qc    # or prod
 TF_VAR_auth0_client_secret='…' terraform apply
 terraform output dns_record      # add this A record in Cloudflare, DNS only (grey cloud)
 
@@ -316,14 +329,24 @@ terraform output dns_record      # add this A record in Cloudflare, DNS only (gr
 ./deploy.sh
 ```
 
-Every push to `main` is released the same way by `.github/workflows/deploy.yml`, which runs `deploy.sh` on a GitHub
-runner. The runner signs in to Google Cloud with a short-lived token GitHub issues for that run (Workload Identity
-Federation, `terraform/` with `github_repository` set), so no key is stored in GitHub; only this repository's `main`
-branch is accepted, acting as the deployer service account. The job can also be started by hand from the Actions
-tab (*Run workflow*).
+Branches and releases follow the `APIm` repo:
 
-```bash
-```
+| Branch | Environment | Released by |
+| --- | --- | --- |
+| `develop` | QC (`apimetrics-qc`, `mcp-qc.apimetrics.io`) | every push, `.github/workflows/qc-deploy.yml` |
+| `main` | prod (`viatests`, `mcp.apimetrics.io`) | every push, `.github/workflows/prod-deploy.yml` |
+
+Feature pull requests target `develop`; a prod release is a pull request from `develop` into `main`. A hotfix merged
+straight into `main` is cherry-picked back to `develop` as a pull request by `create-pr-for-hotfixes.yml`. Pull
+requests run the build, typecheck and tests (`checks.yml`), and those into `main` also run `npm run check:spec`.
+
+Both release workflows call `.github/workflows/deploy.yml`, which runs `deploy.sh` on a GitHub runner with
+`deploy.env` written from the variables of the GitHub Environment `qc` or `prod` (`PROJECT_ID`, `REGION`, `SERVICE`,
+`GCP_WORKLOAD_IDENTITY_PROVIDER`, `GCP_DEPLOYER_SERVICE_ACCOUNT`; `terraform output deploy_env` and
+`terraform output github_workflow` print them). The runner signs in to Google Cloud with a short-lived token GitHub
+issues for that run (Workload Identity Federation), so no key is stored in GitHub; each environment's Terraform only
+accepts this repository's release branch for it, acting as that environment's deployer service account. Either
+release can also be started by hand from the Actions tab (*Run workflow*) on its own branch.
 
 `npm run pull:spec` refreshes the pinned OpenAPI snapshot. Rebuild afterwards:
 the compiler re-validates every workflow against the new spec.
@@ -338,6 +361,5 @@ the compiler re-validates every workflow against the new spec.
 - arbitrary code from YAML;
 - the full Arazzo spec;
 - exposing every operation as a tool;
-- the prod host;
 - API-key/service-account auth;
 - rate limiting.

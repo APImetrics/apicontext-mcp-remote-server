@@ -4,9 +4,10 @@
 #   ./deploy.sh            # build and release; the previous version stays available for a one-click roll-back
 #   ./deploy.sh --check    # only show what would be released, and to where
 #
-# The hosting itself (secrets, the service's settings, the load balancer on mcp-qc.apimetrics.io) is built by
-# Terraform in ./terraform and is not touched here: this script only builds the code and points the service at the
-# new build. Everything else on the service (secrets, scaling, who may call it) stays exactly as Terraform set it.
+# The hosting itself (secrets, the service's settings, the load balancer on mcp-qc.apimetrics.io or
+# mcp.apimetrics.io) is built by Terraform in ./terraform and is not touched here: this script only builds the code and
+# points the service at the new build. Everything else on the service (secrets, scaling, who may call it) stays exactly
+# as Terraform set it.
 #
 # Needs: the gcloud tool, signed in as someone allowed to release (terraform.tfvars: deployers), and where to release
 # to: either deploy.env (PROJECT_ID, REGION, SERVICE) or, when there is none, the Terraform outputs in ./terraform.

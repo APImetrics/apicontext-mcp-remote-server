@@ -735,7 +735,8 @@ function checkExpression(
 
 // ── OpenAPI helpers ─────────────────────────────────────────────────────────
 
-const METHODS = ["get", "post", "put", "patch", "delete"];
+/** The HTTP methods an operation may use; spec-compat.ts walks the spec with the same list. */
+export const METHODS = ["get", "post", "put", "patch", "delete"];
 
 function indexOperations(spec: any): OperationIndex {
   const map = new Map<string, OpInfo[]>();

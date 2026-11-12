@@ -1,4 +1,5 @@
-# Terraform plan for hosting the APIcontext MCP server (QC) on Google Cloud Run behind mcp-qc.apimetrics.io.
+# Terraform plan for hosting the APIcontext MCP server on Google Cloud Run: QC behind mcp-qc.apimetrics.io and prod
+# behind mcp.apimetrics.io, one Terraform workspace each (environments.tf).
 # See README.md here and ../README.md § Hosting on Google Cloud Run.
 
 terraform {
@@ -21,13 +22,14 @@ terraform {
   #   gcloud storage buckets create gs://apicontext-mcp-terraform --project apimetrics-qc --location europe-west2 \
   #     --uniform-bucket-level-access --public-access-prevention
   #   gcloud storage buckets update gs://apicontext-mcp-terraform --versioning
+  # Both environments share the bucket; each workspace's state is its own object, mcp/<workspace>.tfstate.
   backend "gcs" {
     bucket = "apicontext-mcp-terraform"
-    prefix = "mcp-qc"
+    prefix = "mcp"
   }
 }
 
 provider "google" {
-  project = var.project_id
-  region  = var.region
+  project = local.env.project_id
+  region  = local.env.region
 }

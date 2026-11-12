@@ -1,0 +1,19 @@
+# Release every push to develop to QC (https://mcp-qc.apimetrics.io). Feature pull requests target develop.
+name: Release to QC
+
+on:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+jobs:
+  release:
+    # Only develop may sign in as QC's deployer (Terraform's Workload Identity condition), so a run started by hand
+    # from another branch is skipped rather than failing at sign-in.
+    if: github.ref == 'refs/heads/develop'
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      environment: qc

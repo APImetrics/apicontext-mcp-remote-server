@@ -1,28 +1,60 @@
-# Release to Cloud Run (QC) on every push to main: the same ./deploy.sh a person runs, so the checks (workflow build,
-# typecheck, tests) gate the release here too. The job signs in to Google Cloud with the short-lived token GitHub
-# issues for the run (Workload Identity Federation): no key is stored anywhere. Only runs of this repository's main
-# branch are accepted, and they act as the deployer service account, which has exactly a deployer's permissions.
-# Both are made by ./terraform (`github_repository`); `terraform output github_workflow` prints the values below.
-name: Release to Cloud Run (QC)
+# Release to Cloud Run: the same ./deploy.sh a person runs, so the checks (workflow build, typecheck, tests) gate the
+# release here too. Called by qc-deploy.yml (pushes to develop) and prod-deploy.yml (pushes to main); it is not run on
+# its own.
+#
+# Where to release, and how to sign in, are variables of the GitHub Environment named by `environment` (qc or prod):
+#   GCP_WORKLOAD_IDENTITY_PROVIDER, GCP_DEPLOYER_SERVICE_ACCOUNT   from `terraform output github_workflow`
+#   PROJECT_ID, REGION, SERVICE                                    from `terraform output deploy_env`
+# The job signs in to Google Cloud with the short-lived token GitHub issues for the run (Workload Identity
+# Federation): no key is stored anywhere. Terraform (./terraform, per workspace) only accepts runs of this repository
+# on that environment's release branch, acting as its deployer service account, which has exactly a deployer's
+# permissions.
+name: Release to Cloud Run
 
 on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-# One release at a time, in order: a second push waits rather than racing the first.
-concurrency:
-  group: release-qc
-  cancel-in-progress: false
+  workflow_call:
+    inputs:
+      environment:
+        description: The GitHub Environment to release to (qc or prod)
+        required: true
+        type: string
+      check_spec_url:
+        description: Optional OpenAPI URL of the environment's API; the release stops if any operation the server calls is missing from it
+        required: false
+        type: string
+        default: ""
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    # One release per environment at a time, in order: a second push waits rather than racing the first.
+    concurrency:
+      group: release-${{ inputs.environment }}
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
 
     steps:
+      - name: Check the environment is set up
+        env:
+          GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          GCP_DEPLOYER_SERVICE_ACCOUNT: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
+          PROJECT_ID: ${{ vars.PROJECT_ID }}
+          REGION: ${{ vars.REGION }}
+          SERVICE: ${{ vars.SERVICE }}
+          ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          missing=""
+          for v in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_DEPLOYER_SERVICE_ACCOUNT PROJECT_ID REGION SERVICE; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::The GitHub Environment '$ENVIRONMENT' is missing these variables:$missing. See terraform/README.md."
+            exit 1
+          fi
+
       - name: Check out the repo
         uses: actions/checkout@v4
 
@@ -35,17 +67,27 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Check the environment's API has every operation the server calls
+        if: inputs.check_spec_url != ''
+        env:
+          API_SPEC_URL: ${{ inputs.check_spec_url }}
+        run: npm run check:spec
+
       - name: Authenticate with Google Cloud
         uses: google-github-actions/auth@v2
         with:
-          workload_identity_provider: projects/492675844924/locations/global/workloadIdentityPools/apicontext-mcp-qc-github/providers/github
-          service_account: apicontext-mcp-qc-deployer@apimetrics-qc.iam.gserviceaccount.com
+          workload_identity_provider: ${{ vars.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOYER_SERVICE_ACCOUNT }}
 
       - name: Set up Google Cloud SDK
         uses: google-github-actions/setup-gcloud@v2
 
       - name: Release
-        # deploy.env.example holds the QC values (project, region, service); deploy.env itself is git-ignored.
+        # deploy.env is git-ignored; write it from the environment's variables
+        env:
+          PROJECT_ID: ${{ vars.PROJECT_ID }}
+          REGION: ${{ vars.REGION }}
+          SERVICE: ${{ vars.SERVICE }}
         run: |
-          cp deploy.env.example deploy.env
+          printf 'PROJECT_ID=%s\nREGION=%s\nSERVICE=%s\n' "$PROJECT_ID" "$REGION" "$SERVICE" > deploy.env
           ./deploy.sh

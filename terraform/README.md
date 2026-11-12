@@ -1,17 +1,70 @@
-# Hosting for the APIcontext MCP server (QC)
+# Hosting for the APIcontext MCP server (QC and prod)
 
 Terraform for everything the MCP server needs on Google Cloud: Secret Manager, the service account, a Firestore
-database, the Cloud Run service, the global HTTPS load balancer on `mcp-qc.apimetrics.io`, and who may release.
+database, the Cloud Run service, the global HTTPS load balancer on the environment's domain, and who may release.
 Copied from the pattern in `contxt-compliance-dashboard/terraform` with Firestore in place of Cloud SQL and no Google
 sign-in (see below). The notes for the
 person deploying are in `../README.md` § Hosting on Google Cloud Run; this file is the engineer's notes.
 
 ```bash
-cp terraform.tfvars.example terraform.tfvars   # already filled in for QC
+cp terraform.tfvars.example terraform.tfvars   # deployers, and optionally the budget
 terraform init
-TF_VAR_auth0_client_secret='…' terraform apply   # the secret of the Auth0 "APIContext MCP (QC)" app
+terraform workspace select qc                    # or prod
+TF_VAR_auth0_client_secret='…' terraform apply   # the secret of that environment's Auth0 app
 terraform output dns_record                      # then add that A record in Cloudflare, DNS only (grey cloud)
 ```
+
+## Environments (workspaces)
+One Terraform workspace per environment, as in `APIm/infrastructure`. `environments.tf` maps the workspace name to
+its settings; any other workspace, including `default`, stops the plan.
+
+| | `qc` | `prod` |
+| --- | --- | --- |
+| Project, region | `apimetrics-qc`, `europe-west2` | `viatests`, `us-central1` |
+| Service (and every resource's name prefix) | `apicontext-mcp-qc` | `apicontext-mcp-prod` |
+| Domain | `mcp-qc.apimetrics.io` | `mcp.apimetrics.io` |
+| Auth0 | `qc-auth.apimetrics.io`, app "APIContext MCP (QC)" | `auth.apimetrics.io`, app "APIContext MCP (Prod)" |
+| API | `https://qc-client.apimetrics.io` | `https://client.apimetrics.io` |
+| Released by GitHub Actions from | `develop` | `main` |
+
+Both use the audience `https://client.apimetrics.io`. The prod Auth0 app's client ID is empty in `environments.tf`
+until the app exists; `apply` refuses while it is. `create_source_deploy_repository` is `true` for prod because
+nothing has been seen to make `cloud-run-source-deploy` in `viatests`; if `apply` reports it already exists, set it
+to `false`.
+
+### Moving QC's existing state into the `qc` workspace (once)
+QC was built before workspaces, with its state at `mcp-qc/default.tfstate`. With the code from before this change
+checked out (backend prefix `mcp-qc`):
+
+```bash
+terraform init && terraform state pull > /tmp/mcp-qc.tfstate
+```
+
+Then with this change (prefix `mcp`):
+
+```bash
+terraform init -reconfigure
+terraform workspace new qc
+terraform state push /tmp/mcp-qc.tfstate
+TF_VAR_auth0_client_secret='…' terraform plan   # expect only the GitHub provider's branch: main → develop
+rm /tmp/mcp-qc.tfstate                          # it holds the secrets
+```
+
+`project_id`, `region`, `domain` and `github_repository` are no longer variables: delete them from your
+`terraform.tfvars` (Terraform warns about them otherwise). `deployers` is now a map by environment
+(`{ qc = [...], prod = [...] }`, see `terraform.tfvars.example`): rewrite it before planning, or QC's deployers are
+removed.
+
+### Building prod (once)
+1. Create the Auth0 application "APIContext MCP (Prod)" in the `apimetrics` tenant (regular web app, callback
+   `https://mcp.apimetrics.io/callback`) and put its client ID in `environments.tf`.
+2. `terraform workspace new prod`, then `TF_VAR_auth0_client_secret='…' terraform apply`.
+3. Add the A record from `terraform output dns_record` in Cloudflare (DNS only) and wait for the certificate to leave
+   `PROVISIONING`.
+4. Create the GitHub Environment `prod` and set its variables from `terraform output github_workflow` and
+   `terraform output deploy_env` (the same for `qc`).
+5. Release by merging `develop` into `main`; check `https://mcp.apimetrics.io/.well-known/oauth-authorization-server`
+   and a `claude mcp add` sign-in.
 
 ## How it fits with deploy.sh
 - Terraform builds and owns the service and everything around it, but **not the code**. The service starts on a
@@ -22,7 +75,7 @@ terraform output dns_record                      # then add that A record in Clo
   `build_config` stamps), so `terraform apply` never rolls a release back. Everything else on the service is drift
   that `terraform plan` will show.
 - `deploy.sh` reads where to release to from `../deploy.env`, or from `terraform output deploy_env` when there is none.
-  The GitHub workflow copies `../deploy.env.example`, which holds the QC values, into place before running it.
+  The GitHub workflow writes it from the GitHub Environment's variables (`PROJECT_ID`, `REGION`, `SERVICE`).
 
 ## Things to know
 - **Firestore, as a named database.** The project's `(default)` database is in Datastore mode (the APImetrics
@@ -38,10 +91,11 @@ terraform output dns_record                      # then add that A record in Clo
   the server anonymously, and the server is its own OAuth 2.1 authorization server. `allUsers` therefore has
   `roles/run.invoker`; the service's ingress is restricted to the load balancer so `var.domain` is the only address
   it answers on, which matters because `MCP_SERVER_HOST` (redirect URIs, server metadata) is derived from it.
-- **The project is a variable** (`project_id`); it must already exist with billing linked.
-- **State** lives in the bucket `gs://apicontext-mcp-terraform/` (prefix `mcp-qc`, set in `versions.tf`) and
-  contains the Auth0 client secret and the grant encryption key. The bucket does not exist yet; `versions.tf` has
-  the two commands that create it with versioning. Whoever runs Terraform needs Storage Object Admin on it.
+- **The project** comes from `environments.tf`; it must already exist with billing linked.
+- **State** lives in the bucket `gs://apicontext-mcp-terraform/` (in `apimetrics-qc`), one object per workspace
+  (`mcp/qc.tfstate`, `mcp/prod.tfstate`; prefix set in `versions.tf`), and contains the Auth0 client secret and the
+  grant encryption key. `versions.tf` has the two commands that created the bucket with versioning. Whoever runs
+  Terraform, for either environment, needs Storage Object Admin on it.
 - **The Auth0 client secret** is a sensitive variable with no default. Pass it as `TF_VAR_auth0_client_secret` rather
   than writing it into `terraform.tfvars`. **The grant encryption key** (`GRANT_ENCRYPTION_KEY`, encrypts the stored
   Auth0 tokens) is generated by Terraform (`random_bytes`, 32 bytes as hex) and never needs to be known; changing it
@@ -58,15 +112,16 @@ terraform output dns_record                      # then add that A record in Clo
 - **Timeouts.** The service's request timeout is 3600 s, Cloud Run's maximum, because streamable HTTP MCP holds a
   response open for a tool call or an event stream. The backend service keeps its default timeout.
 - **The images repository** `cloud-run-source-deploy` (where `gcloud run deploy --source` pushes) already exists in
-  `apimetrics-qc`, made by the compliance dashboard's Terraform, so `create_source_deploy_repository` defaults to
-  false; set it true in a project where nothing has made it yet.
+  `apimetrics-qc`, made by the compliance dashboard's Terraform, so `create_source_deploy_repository` is false for
+  QC; it is true for prod (see Environments).
 - **Cloud Build** runs as the project's default compute service account, which gets `roles/run.builder`, as the Cloud
   Run source-deploy docs require. Deployers get `roles/run.sourceDeveloper`, `roles/serviceusage.serviceUsageConsumer`
   and `roles/iam.serviceAccountUser` on the runtime service account.
-- **Releases from GitHub Actions** (7b, copied back from the dashboard's optional block): with `github_repository`
-  set, a push to that repository's `main` runs `../.github/workflows/deploy.yml`, which signs in through its own
-  Workload Identity pool (`<service_name>-github`, since the dashboard already owns the pool called `github` in this
-  project) as `<service_name>-deployer`, a member of the same deployer bindings as the people in `deployers`. The
-  workflow has the provider and account names written in; `terraform output github_workflow` shows what they
-  must be.
+- **Releases from GitHub Actions** (7b, copied back from the dashboard's optional block): a push to the
+  environment's release branch (`develop` for QC, `main` for prod) runs `../.github/workflows/qc-deploy.yml` or
+  `prod-deploy.yml`, which call `deploy.yml`. It signs in through the environment's own Workload Identity pool
+  (`<service_name>-github`, since the dashboard already owns the pool called `github` in `apimetrics-qc`) as
+  `<service_name>-deployer`, a member of the same deployer bindings as the people in `deployers`. The provider only
+  accepts that one branch. The workflow reads the provider and account from the GitHub Environment's variables;
+  `terraform output github_workflow` prints them.
 - **Not covered:** the Cloudflare DNS record, and creating the project.

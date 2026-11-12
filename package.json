@@ -13,7 +13,8 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
-    "deploy": "./deploy.sh"
+    "deploy": "./deploy.sh",
+    "check:spec": "tsx scripts/check-spec.ts"
   },
   "dependencies": {
     "@cfworker/json-schema": "^4.1.1",
