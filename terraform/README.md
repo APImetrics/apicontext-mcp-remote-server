@@ -73,7 +73,7 @@ removed.
    Workload Identity pool exists, any push to `main` releases to prod.
 5. For the hotfix workflow: install the GitHub App behind `ACTIONS_APP_ID` on this repository (with contents and pull
    request write) and turn on *Allow auto-merge* in the repository settings.
-6. Apply `APIm/infrastructure/auth0` in `prod-2025-10`, which creates the Auth0 application "APIContext MCP (Prod)"
+6. Apply `../APIm/infrastructure/auth0` (the APIm repo, checked out next to this one) in `prod-2025-10`, which creates the Auth0 application "APIContext MCP (Prod)"
    (`auth0/mcp.tf`), and put its `terraform output mcp_client_id` in `environments.tf`.
 7. `terraform workspace new prod`, then `TF_VAR_auth0_client_secret='…' terraform apply` with
    `TF_VAR_cloudflare_api_token` set (see **The DNS record** under Things to know). It also creates the DNS record;
@@ -147,10 +147,14 @@ removed.
   `terraform output github_workflow` prints them.
 - **The DNS record** (`dns.tf`) is an A record in the Cloudflare zone `apimetrics.io`, DNS only, pointing at the load
   balancer's address. Terraform needs a Cloudflare API token with Zone → DNS → Edit on that zone, passed as
-  `TF_VAR_cloudflare_api_token`; the one cert-manager uses works, `cloudflare.api_token` in
-  `APIm/infrastructure/conf/<env>/credentials.yml`. It is an account token, so Cloudflare's user-token check
-  (`/user/tokens/verify`) reports it invalid even though it can edit the zone. QC's record was added by hand before; `dns_record_import_id` in `environments.tf`
+  `TF_VAR_cloudflare_api_token`. The one cert-manager uses works: `cloudflare.api_token` in the APIm repo's
+  `infrastructure/conf/<env>/credentials.yml`. With the APIm repo checked out next to this one, from this repo's root:
+  ```bash
+  export TF_VAR_cloudflare_api_token=$(node -e 'console.log(require("yaml").parse(require("fs").readFileSync(process.argv[1], "utf8")).cloudflare.api_token)' ../APIm/infrastructure/conf/qc/credentials.yml)
+  ```
+  It is an account token, so Cloudflare's user-token check (`/user/tokens/verify`) reports it invalid even though it
+  can edit the zone. QC's record was added by hand before; `dns_record_import_id` in `environments.tf`
   names it, and the `import` block in `dns.tf` adopts it on the next apply rather than adding a second one.
-- **The Auth0 applications** are managed in `APIm/infrastructure/auth0` (`mcp.tf`, settings in each environment's
+- **The Auth0 applications** are managed in `../APIm/infrastructure/auth0` (`mcp.tf`, settings in each environment's
   `conf/<env>/config.yml`); only their client IDs are copied here.
 - **Not covered:** creating the project.

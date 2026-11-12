@@ -312,7 +312,8 @@ the tool call that triggered the refresh completes.
 `terraform/` builds the hosting (secrets, service account, Firestore database and TTL policies, the Cloud Run
 service, the load balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases
 the code to it with `gcloud run deploy --source .` using the `Dockerfile`. Terraform also keeps the domain's DNS
-record in Cloudflare; the Auth0 applications are managed in `APIm/infrastructure/auth0`.
+record in Cloudflare; the Auth0 applications are managed in the APIm repo, `../APIm/infrastructure/auth0` when the two
+repos are checked out side by side.
 
 Each environment is a Terraform workspace (`qc`, `prod`); its project, region, domain, Auth0 and API settings are in
 `terraform/environments.tf`.
