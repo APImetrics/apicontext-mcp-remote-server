@@ -8,7 +8,7 @@ import type { Config } from "../src/config";
 
 /**
  * Drives the real Express app over HTTP: dynamic client registration, the
- * authorization redirect to Auth0, the callback (Auth0 faked at the fetch
+ * consent page and its browser binding, the redirect to Auth0, the callback (Auth0 faked at the fetch
  * boundary), the PKCE token exchange, refresh-token rotation, and an MCP
  * session on /mcp with the issued bearer token.
  *
@@ -104,20 +104,40 @@ function withLatency(store: Store): Store {
   return { clients: wrap(store.clients), pendingLogins: wrap(store.pendingLogins), authCodes: wrap(store.authCodes), tokens: wrap(store.tokens), grants: wrap(store.grants) };
 }
 
-/** Run the login for a registered public client; returns what the token endpoint needs. */
+/** The browser's cookie, as a request header value, from a response that set it. */
+const cookieOf = (res: Response): string => res.headers.get("set-cookie")!.split(";")[0];
+
+/** Open /authorize as a browser would: the consent page, the login it asks about, and the binding cookie it set. */
+async function openAuthorize(authorize: URL, cookie?: string): Promise<{ page: Response; html: string; loginId: string; cookie: string }> {
+  const page = await fetch(authorize, { ...noRedirect, headers: cookie ? { cookie } : {} });
+  expect(page.status).toBe(200);
+  const html = await page.text();
+  const loginId = html.match(/name="login" value="([^"]+)"/)![1];
+  return { page, html, loginId, cookie: cookieOf(page) };
+}
+
+/** Answer the consent page. */
+const consent = (loginId: string, decision: string, cookie?: string, headers: Record<string, string> = {}) =>
+  fetch(`${base}/consent`, {
+    ...noRedirect,
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", ...(cookie ? { cookie } : {}), ...headers },
+    body: new URLSearchParams({ login: loginId, decision }),
+  });
+
+const authorizeUrl = (clientId: string, challenge: string, redirectUri = "http://localhost:9999/cb", extra: Record<string, string> = {}): URL => {
+  const u = new URL(`${base}/authorize`);
+  u.search = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge, code_challenge_method: "S256", ...extra }).toString();
+  return u;
+};
+
+/** Run the login for a registered public client, consenting, in one browser; returns what the token endpoint needs. */
 async function login(clientId: string, redirectUri = "http://localhost:9999/cb"): Promise<{ code: string; verifier: string }> {
   const verifier = b64url(Buffer.from(`${Math.random()}`.repeat(4)));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
-  const authorize = new URL(`${base}/authorize`);
-  authorize.search = new URLSearchParams({
-    response_type: "code",
-    client_id: clientId,
-    redirect_uri: redirectUri,
-    code_challenge: challenge,
-    code_challenge_method: "S256",
-  }).toString();
-  const state = new URL((await fetch(authorize, noRedirect)).headers.get("location")!).searchParams.get("state")!;
-  const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, noRedirect);
+  const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge, redirectUri));
+  const state = new URL((await consent(loginId, "allow", cookie)).headers.get("location")!).searchParams.get("state")!;
+  const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie } });
   return { code: new URL(back.headers.get("location")!).searchParams.get("code")!, verifier };
 }
 
@@ -183,26 +203,20 @@ describe("OAuth 2.1 authorization server", () => {
   it("runs the login through Auth0 and issues tokens with PKCE", async () => {
     const verifier = b64url(Buffer.from("v".repeat(48)));
     const challenge = b64url(createHash("sha256").update(verifier).digest());
-    const authorize = new URL(`${base}/authorize`);
-    authorize.search = new URLSearchParams({
-      response_type: "code",
-      client_id: clientId,
-      redirect_uri: "http://localhost:9999/cb",
-      code_challenge: challenge,
-      code_challenge_method: "S256",
-      state: "client-state",
-      resource: "http://localhost/mcp",
-    }).toString();
+    const authorize = authorizeUrl(clientId, challenge, "http://localhost:9999/cb", { state: "client-state", resource: "http://localhost/mcp" });
 
-    const toAuth0 = await fetch(authorize, noRedirect);
+    // /authorize asks first, on a page of ours; nothing has gone to Auth0 yet.
+    const { loginId, cookie } = await openAuthorize(authorize);
+    const toAuth0 = await consent(loginId, "allow", cookie);
     expect(toAuth0.status).toBe(302);
     const auth0Url = new URL(toAuth0.headers.get("location")!);
     expect(auth0Url.origin).toBe("https://qc-auth.example");
     expect(auth0Url.searchParams.get("redirect_uri")).toBe("http://localhost/callback");
     expect(auth0Url.searchParams.get("audience")).toBe("https://api.example");
     const state = auth0Url.searchParams.get("state")!;
+    expect(state).toBe(loginId);
 
-    const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, noRedirect);
+    const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie } });
     expect(back.status).toBe(302);
     const clientRedirect = new URL(back.headers.get("location")!);
     expect(clientRedirect.origin + clientRedirect.pathname).toBe("http://localhost:9999/cb");
@@ -240,6 +254,88 @@ describe("OAuth 2.1 authorization server", () => {
       body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier }),
     });
     expect(replay.status).toBe(400);
+  });
+
+  describe("consent and the browser a login belongs to", () => {
+    const challenge = b64url(createHash("sha256").update("c".repeat(48)).digest());
+
+    it("asks on an unframeable page that names the client, escaped, and where the user will be sent", async () => {
+      const reg = await fetch(`${base}/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ redirect_uris: ["https://attacker.example/cb"], token_endpoint_auth_method: "none", client_name: '<script>alert("x")</script>' }),
+      });
+      const hostile = (await json(reg)).client_id;
+      const { page, html } = await openAuthorize(authorizeUrl(hostile, challenge, "https://attacker.example/cb"));
+      expect(page.headers.get("content-type")).toMatch(/^text\/html/);
+      expect(page.headers.get("x-frame-options")).toBe("DENY");
+      expect(page.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+      expect(page.headers.get("cache-control")).toBe("no-store");
+      expect(page.headers.get("set-cookie")).toMatch(/^mcp_login=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
+      expect(html).not.toContain("<script>");
+      expect(html).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
+      expect(html).toContain("attacker.example");
+      expect(html).toContain("has not been verified");
+    });
+
+    it("does not finish a login nobody consented to, even in the browser that started it", async () => {
+      const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
+      const calls = auth0Calls.length;
+      const back = await fetch(`${base}/callback?code=auth0-code&state=${loginId}`, { ...noRedirect, headers: { cookie } });
+      expect(back.status).toBe(400);
+      expect(await back.text()).toContain("not approved");
+      expect(auth0Calls.length).toBe(calls);
+    });
+
+    it("refuses Auth0's return in a browser other than the one that started and approved the login", async () => {
+      // The attacker opens /authorize and approves in their own browser, then sends the Auth0 link to the victim.
+      const attacker = await openAuthorize(authorizeUrl(clientId, challenge));
+      const state = new URL((await consent(attacker.loginId, "allow", attacker.cookie)).headers.get("location")!).searchParams.get("state")!;
+      const victim = cookieOf(await fetch(authorizeUrl(clientId, challenge), noRedirect));
+      const calls = auth0Calls.length;
+      for (const cookie of [undefined, victim]) {
+        const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: cookie ? { cookie } : {} });
+        expect(back.status).toBe(400);
+      }
+      expect(auth0Calls.length).toBe(calls); // the victim's Auth0 code was never exchanged
+      // The failed attempt used the login up: not even the browser that started it can finish it now.
+      const late = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie: attacker.cookie } });
+      expect(await late.text()).toContain("expired");
+    });
+
+    it("refuses a consent answer from another browser or another site", async () => {
+      const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
+      expect((await consent(loginId, "allow")).status).toBe(400);
+      expect((await consent(loginId, "allow", "mcp_login=" + "A".repeat(43))).status).toBe(400);
+      expect((await consent(loginId, "allow", cookie, { origin: "https://evil.example" })).status).toBe(403);
+      expect((await consent(loginId, "maybe", cookie)).status).toBe(400);
+      // Still answerable by its own browser.
+      expect((await consent(loginId, "allow", cookie, { origin: "http://localhost" } /* MCP_SERVER_HOST */)).status).toBe(302);
+    });
+
+    it("sends the user back to the client with access_denied when they cancel, and forgets the login", async () => {
+      const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge, "http://localhost:9999/cb", { state: "s1" }));
+      const denied = await consent(loginId, "deny", cookie);
+      expect(denied.status).toBe(302);
+      const back = new URL(denied.headers.get("location")!);
+      expect(back.origin + back.pathname).toBe("http://localhost:9999/cb");
+      expect(back.searchParams.get("error")).toBe("access_denied");
+      expect(back.searchParams.get("state")).toBe("s1");
+      expect(back.searchParams.get("code")).toBeNull();
+      expect((await consent(loginId, "allow", cookie)).status).toBe(400);
+    });
+
+    it("lets two logins started side by side in one browser both finish", async () => {
+      const first = await openAuthorize(authorizeUrl(clientId, challenge));
+      const second = await openAuthorize(authorizeUrl(clientId, challenge), first.cookie);
+      expect(second.cookie).toBe(first.cookie);
+      for (const { loginId } of [first, second]) {
+        const state = new URL((await consent(loginId, "allow", first.cookie)).headers.get("location")!).searchParams.get("state")!;
+        const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie: first.cookie } });
+        expect(back.status).toBe(302);
+        expect(new URL(back.headers.get("location")!).searchParams.get("code")).toBeTruthy();
+      }
+    });
   });
 
   it("accepts a client ID metadata document URL as the client_id", async () => {

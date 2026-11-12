@@ -44,7 +44,12 @@ export interface GrantStore extends KeyedStore<GrantRecord> {
   update(id: string, patch: Partial<Pick<GrantRecord, "encryptedProps" | "state" | "expiresAt">>): Promise<void>;
 }
 
-/** Between /authorize and /callback: the MCP client's request, and our PKCE verifier for Auth0. Keyed by `state`. */
+/**
+ * Between /authorize and /callback: the MCP client's request, and our PKCE verifier for Auth0. Keyed by `state`.
+ * `browserBinding` is the hash of the cookie /authorize set (src/auth/consent.ts): the consent decision and the
+ * callback are only accepted from that browser. `consented` is set once the user agrees on the consent page; only
+ * then is the login sent on to Auth0.
+ */
 export interface PendingLogin {
   clientId: string;
   redirectUri: string;
@@ -53,6 +58,8 @@ export interface PendingLogin {
   state?: string;
   resource?: string;
   codeVerifier: string;
+  browserBinding: string;
+  consented?: boolean;
   expiresAt: number;
 }
 

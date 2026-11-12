@@ -292,20 +292,26 @@ encrypts the stored Auth0 tokens), and optionally `SESSION_STORE` (`firestore`, 
 `FIRESTORE_DATABASE`, `PORT` and `TRUST_PROXY_HOPS`.
 
 What a grant stores: the user's identity and Auth0 tokens (encrypted), the scopes, and the selected project. Access
-tokens last an hour, refresh tokens and grants 30 days from last use, authorization codes and pending logins five
-minutes, and a public client's registration as long as its newest grant; every record carries an expiry and
-Firestore's TTL policies remove it. A client is either a dynamic registration or a client ID metadata document
-(SEP-991: an HTTPS `client_id` whose host must resolve only to public addresses, fetched over a connection pinned
-to one of those addresses, no redirects, 64 KB cap, cached for an hour; `src/auth/cimd.ts`). Authorization codes
-are consumed atomically, so a concurrent second use gets `invalid_grant`. Refresh tokens rotate and the used one
-is kept, marked: presenting it again, at once or later, is a replay and revokes the grant, so the successor and
-every access token on it stop working and the user signs in again; revoking a refresh token at `/revoke` ends the
-grant the same way. Live
-MCP sessions are kept in the process, so the service runs as one copy; a
-client whose session is gone after a restart gets 404 and re-initializes, with its project still selected because
-that lives on the grant. A session id is only honoured with a token of the grant that opened it. Sessions on the
-same grant share one set of Auth0 tokens and one refresh at a time, and the rotated refresh token is saved before
-the tool call that triggered the refresh completes.
+tokens last an hour, refresh tokens and grants 30 days from last use, authorization codes five minutes, pending
+logins ten, and a public client's registration as long as its newest grant; every record carries an expiry and
+Firestore's TTL policies remove it.
+
+A client is either a dynamic registration or a client ID metadata document (SEP-991: an HTTPS `client_id` whose host
+must resolve only to public addresses, fetched over a connection pinned to one of those addresses, no redirects, 64
+KB cap, cached for an hour; `src/auth/cimd.ts`). Authorization codes are consumed atomically, so a concurrent second
+use gets `invalid_grant`. Refresh tokens rotate and the used one is kept, marked: presenting it again, at once or
+later, is a replay and revokes the grant, so the successor and every access token on it stop working and the user
+signs in again; revoking a refresh token at `/revoke` ends the grant the same way. Live MCP sessions are kept in the
+process, so the service runs as one copy; a client whose session is gone after a restart gets 404 and re-
+initializes, with its project still selected because that lives on the grant. A session id is only honoured with a
+token of the grant that opened it. Sessions on the same grant share one set of Auth0 tokens and one refresh at a
+time, and the rotated refresh token is saved before the tool call that triggered the refresh completes.
+
+Before anything goes to Auth0, `/authorize` shows a consent page of the server's own naming the client and the host
+the user will be sent back to, and the login is bound to that browser by an HttpOnly, SameSite=Lax cookie (`__Host-`
+prefixed): the consent answer and Auth0's return to `/callback` are refused from any other browser
+(`src/auth/consent.ts`). Without the page, anyone could register a client with their own redirect URI and send a
+signed-in user a link that hands the attacker that user's access.
 
 ### Hosting on Google Cloud Run
 

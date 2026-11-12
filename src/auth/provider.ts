@@ -1,20 +1,20 @@
-import type { Response } from "express";
+import type { Request, Response } from "express";
 import type { AuthorizationParams, OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull, OAuthTokenRevocationRequest, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Env, Props } from "../types";
-import type { GrantRecord, Store, TokenRecord } from "../store/types";
+import type { GrantRecord, PendingLogin, Store, TokenRecord } from "../store/types";
 import { buildAuthorizeUrl, exchangeCode, fetchUserInfo } from "./auth0";
 import { PropsCipher, hashToken, randomToken } from "./crypto";
 import { pkceChallenge } from "./pkce";
+import { PENDING_LOGIN_TTL_S, consentPage, readBinding, setBinding, setPageHeaders } from "./consent";
 import { CIMD_CACHE_TTL_MS, fetchClientMetadataDocument, isClientIdMetadataUrl, type CimdDeps } from "./cimd";
 
 export const ACCESS_TOKEN_TTL_S = 60 * 60;
 export const REFRESH_TOKEN_TTL_S = 30 * 24 * 60 * 60;
 const AUTH_CODE_TTL_S = 5 * 60;
-const PENDING_LOGIN_TTL_S = 5 * 60;
 const CLIENT_SECRET_TTL_S = 30 * 24 * 60 * 60;
 
 /**
@@ -24,8 +24,11 @@ const CLIENT_SECRET_TTL_S = 30 * 24 * 60 * 60;
  * The MCP SDK's router owns the endpoints and the protocol checks; this class
  * owns what is remembered, in `store`, and how (tokens hashed, props encrypted).
  *
- *   /authorize → authorize(): park the client's request, send the user to Auth0
+ *   /authorize → authorize(): park the client's request, ask the user on our consent page
+ *   /consent   → decideConsent(): if they agree, send them to Auth0
  *   /callback  → completeLogin(): swap the Auth0 code for tokens, make the grant, send the client a code
+ * The consent decision and the callback are only accepted from the browser that
+ * opened /authorize (src/auth/consent.ts).
  *   /token     → exchangeAuthorizationCode() / exchangeRefreshToken()
  *   /mcp       → verifyAccessToken()
  */
@@ -76,10 +79,15 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     }
   }
 
+  /**
+   * Park the client's request and ask the user, on a page of our own, whether to connect this client and send them
+   * to its redirect URI (src/auth/consent.ts). Nothing goes to Auth0 until they agree (decideConsent).
+   */
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
     this.checkResource(params.resource);
+    // One binding per browser, reused across its logins, so two connections started side by side both finish.
+    const binding = this.bindingFrom(res.req) ?? randomToken();
     const state = randomToken();
-    const codeVerifier = randomToken(64);
     await this.store.pendingLogins.put(state, {
       clientId: client.client_id,
       redirectUri: params.redirectUri,
@@ -87,20 +95,46 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       scopes: params.scopes ?? [],
       state: params.state,
       resource: params.resource?.href,
-      codeVerifier,
+      codeVerifier: randomToken(64),
+      browserBinding: hashToken(binding),
       expiresAt: Date.now() + PENDING_LOGIN_TTL_S * 1000,
     });
-    res.redirect(
-      302,
-      buildAuthorizeUrl(this.env, { state, redirectUri: this.callbackUrl, codeChallenge: await pkceChallenge(codeVerifier) }),
-    );
+    setBinding(res, binding, this.secureCookies);
+    setPageHeaders(res);
+    res.status(200).type("html").send(consentPage(client, params.redirectUri, state));
   }
 
-  /** Auth0 has sent the user back: finish the login and return where to send the MCP client. */
-  async completeLogin(state: string, auth0Code: string): Promise<string> {
-    const pending = await this.store.pendingLogins.get(state);
+  /**
+   * The user answered the consent page for login `loginId`, from the browser holding `binding`. Returns where to send
+   * them: on to Auth0 if they agreed, back to the client with access_denied if not.
+   */
+  async decideConsent(loginId: string, binding: string | undefined, allow: boolean): Promise<string> {
+    const pending = await this.store.pendingLogins.get(loginId);
+    if (!pending) throw new LoginError("This sign-in has expired. Start connecting again from your application.");
+    this.checkBinding(pending, binding);
+    if (!allow) {
+      await this.store.pendingLogins.delete(loginId);
+      const back = new URL(pending.redirectUri);
+      back.searchParams.set("error", "access_denied");
+      back.searchParams.set("error_description", "The user declined to connect the application");
+      if (pending.state) back.searchParams.set("state", pending.state);
+      return back.href;
+    }
+    await this.store.pendingLogins.put(loginId, { ...pending, consented: true });
+    return buildAuthorizeUrl(this.env, {
+      state: loginId,
+      redirectUri: this.callbackUrl,
+      codeChallenge: await pkceChallenge(pending.codeVerifier),
+    });
+  }
+
+  /** Auth0 has sent the user back, to the browser holding `binding`: finish the login and return where to send the MCP client. */
+  async completeLogin(state: string, auth0Code: string, binding: string | undefined): Promise<string> {
+    // Consumed before anything is checked: a pending login is tried once, whatever the outcome.
+    const pending = await this.store.pendingLogins.consume(state);
     if (!pending) throw new LoginError("Login session expired — please try again");
-    await this.store.pendingLogins.delete(state);
+    this.checkBinding(pending, binding);
+    if (!pending.consented) throw new LoginError("This sign-in was not approved. Start connecting again from your application.");
 
     const tokens = await exchangeCode(this.env, { code: auth0Code, redirectUri: this.callbackUrl, codeVerifier: pending.codeVerifier });
     const user = await fetchUserInfo(this.env, tokens.access_token);
@@ -242,6 +276,32 @@ export class ApimOAuthProvider implements OAuthServerProvider {
 
   async saveState(grantId: string, state: GrantRecord["state"]): Promise<void> {
     await this.store.grants.update(grantId, { state });
+  }
+
+  // ---- the browser a login belongs to ----
+
+  /** The login-binding cookie this request carries, if any (src/auth/consent.ts). */
+  bindingFrom(req: Request): string | undefined {
+    return readBinding(req, this.secureCookies);
+  }
+
+  /** This server's own origin: the only one the consent form may be posted from. */
+  get origin(): string {
+    return new URL(this.env.MCP_SERVER_HOST).origin;
+  }
+
+  /** Served over HTTPS (always, when hosted): the cookie is then Secure and __Host- prefixed. */
+  private get secureCookies(): boolean {
+    return this.env.MCP_SERVER_HOST.startsWith("https://");
+  }
+
+  private checkBinding(pending: PendingLogin, binding: string | undefined): void {
+    if (!binding || hashToken(binding) !== pending.browserBinding) {
+      throw new LoginError(
+        "This sign-in was started in a different browser, so it cannot be finished here. If you are connecting an " +
+          "application, start again from it; if someone sent you this link, close this page.",
+      );
+    }
   }
 
   // ---- internals ----
