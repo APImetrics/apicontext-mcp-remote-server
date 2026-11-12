@@ -9,7 +9,7 @@ import { LIST_PROJECTS } from "../src/mcp/coreTools";
 
 const qcSpec = readFileSync(join(ROOT, "sources", "apimetrics.qc.openapi.json"), "utf8");
 
-const spec = (paths: Record<string, Record<string, { operationId?: string }>>) => JSON.stringify({ openapi: "3.1.0", paths });
+const spec = (paths: Record<string, Record<string, { operationId?: string }>>) => ({ openapi: "3.1.0", paths });
 const route = (operationId: string, method: string, path: string): Route => ({ operationId, method, path, usedBy: "wf › s1" });
 
 describe("findIncompatibilities", () => {
@@ -29,6 +29,16 @@ describe("findIncompatibilities", () => {
     ]);
   });
 
+  it("treats a renamed path parameter as the same route", () => {
+    expect(
+      findIncompatibilities([route("get-x", "GET", "/x/{x_id}/")], spec({ "/x/{id}/": { get: { operationId: "get-x" } } })),
+    ).toEqual([]);
+  });
+
+  it("does not match a different literal segment", () => {
+    expect(findIncompatibilities([route("get-x", "GET", "/x/{id}/a")], spec({ "/x/{id}/b": { get: {} } }))).toHaveLength(1);
+  });
+
   it("reports the same missing route once per caller", () => {
     expect(findIncompatibilities([route("get-x", "GET", "/x"), route("get-x", "GET", "/x")], spec({}))).toHaveLength(1);
   });
@@ -45,6 +55,6 @@ describe("requiredRoutes against the pinned QC snapshot", () => {
   });
 
   it("are all in the QC snapshot itself", () => {
-    expect(findIncompatibilities(routes, qcSpec)).toEqual([]);
+    expect(findIncompatibilities(routes, JSON.parse(qcSpec))).toEqual([]);
   });
 });

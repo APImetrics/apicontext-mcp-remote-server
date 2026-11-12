@@ -18,11 +18,11 @@ on:
         description: The GitHub Environment to release to (qc or prod)
         required: true
         type: string
-      check_spec_url:
-        description: Optional OpenAPI URL of the environment's API; the release stops if any operation the server calls is missing from it
+      check_prod_spec:
+        description: Stop the release if prod's live API lacks any operation the server calls (npm run check:spec)
         required: false
-        type: string
-        default: ""
+        type: boolean
+        default: false
 
 jobs:
   release:
@@ -67,10 +67,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Check the environment's API has every operation the server calls
-        if: inputs.check_spec_url != ''
-        env:
-          API_SPEC_URL: ${{ inputs.check_spec_url }}
+      - name: Check prod's API has every operation the server calls
+        if: inputs.check_prod_spec
         run: npm run check:spec
 
       - name: Authenticate with Google Cloud

@@ -20,4 +20,4 @@ jobs:
       environment: prod
       # The workflows compile against the QC snapshot, and QC runs ahead of prod: stop before releasing anything that
       # calls an operation prod does not have yet.
-      check_spec_url: https://client.apimetrics.io/openapi.json
+      check_prod_spec: true

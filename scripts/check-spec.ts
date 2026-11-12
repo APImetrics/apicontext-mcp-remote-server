@@ -27,19 +27,21 @@ try {
 
 const res = await fetch(SPEC_URL, { signal: AbortSignal.timeout(30_000) });
 if (!res.ok) throw new Error(`Failed to fetch spec (${res.status}) from ${SPEC_URL}`);
-const specText = await res.text();
+const body = await res.text();
+let spec: { paths?: Record<string, unknown>; info?: { version?: string } };
+try {
+  spec = JSON.parse(body);
+} catch {
+  // e.g. a Cloudflare challenge or maintenance page answered with 200
+  console.error(`${SPEC_URL} did not return JSON (content-type ${res.headers.get("content-type") ?? "none"}): ${body.slice(0, 120)}`);
+  process.exit(1);
+}
 
 const routes = requiredRoutes(manifest, APPLY_ROUTES, [LIST_PROJECTS]);
-const errors = findIncompatibilities(routes, specText);
+const errors = findIncompatibilities(routes, spec);
 if (errors.length) {
   console.error(`${errors.length} operation(s) the server calls are missing from ${SPEC_URL}:\n  ✘ ${errors.join("\n  ✘ ")}`);
   process.exit(1);
 }
-const version = (() => {
-  try {
-    return JSON.parse(specText).info?.version;
-  } catch {
-    return undefined;
-  }
-})();
+const version = spec.info?.version;
 console.log(`✔ All ${new Set(routes.map((r) => `${r.method} ${r.path}`)).size} routes the server calls are in ${SPEC_URL}${version ? ` (${version})` : ""}.`);

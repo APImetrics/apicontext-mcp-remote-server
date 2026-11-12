@@ -126,10 +126,17 @@ resource "google_firestore_field" "ttl" {
   # A field with no index_config block keeps Firestore's default indexing; the TTL field needs no index of its own
 }
 
+# Firestore IAM is granted on the project, so without the condition this would also reach the (default) database:
+# in viatests that is the production APImetrics backend's Datastore data. The condition confines the server to its own
+# database (enforced for the client libraries and REST API; the console ignores it).
 resource "google_project_iam_member" "runtime_firestore" {
   project = local.env.project_id
   role    = "roles/datastore.user"
   member  = google_service_account.runtime.member
+  condition {
+    title      = "Only ${google_firestore_database.mcp.name}"
+    expression = "resource.name == \"projects/${local.env.project_id}/databases/${google_firestore_database.mcp.name}\""
+  }
 }
 
 # ---------- 5. Cloud Run ----------

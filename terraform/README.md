@@ -37,34 +37,50 @@ QC was built before workspaces, with its state at `mcp-qc/default.tfstate`. With
 checked out (backend prefix `mcp-qc`):
 
 ```bash
-terraform init && terraform state pull > /tmp/mcp-qc.tfstate
+umask 077; QC_STATE=$(mktemp)          # the state holds the secrets: keep it readable by you alone
+terraform init && terraform state pull > "$QC_STATE"
 ```
 
-Then with this change (prefix `mcp`):
+Then with this change (prefix `mcp`), in the same shell:
 
 ```bash
 terraform init -reconfigure
-terraform workspace new qc
-terraform state push /tmp/mcp-qc.tfstate
-TF_VAR_auth0_client_secret='…' terraform plan   # expect only the GitHub provider's branch: main → develop
-rm /tmp/mcp-qc.tfstate                          # it holds the secrets
+terraform workspace new -state="$QC_STATE" qc   # creates the workspace with QC's state in it (a plain `state push`
+                                                # into a new workspace is refused: its empty state has another lineage)
+TF_VAR_auth0_client_secret='…' terraform plan
+rm "$QC_STATE"
 ```
+
+Expect two changes and nothing else: the GitHub provider's branch (`main` → `develop`) and the runtime account's
+Firestore binding, replaced to add the condition that limits it to the server's own database (QC loses Firestore
+access for the few seconds between the delete and the create, so apply when nobody is mid-sign-in). Anything else means a
+value in `environments.tf` differs from what QC was built with; fix that before applying. The old state stays at
+`mcp-qc/default.tfstate`; delete it once the `qc` workspace has been applied.
 
 `project_id`, `region`, `domain` and `github_repository` are no longer variables: delete them from your
 `terraform.tfvars` (Terraform warns about them otherwise). `deployers` is now a map by environment
 (`{ qc = [...], prod = [...] }`, see `terraform.tfvars.example`): rewrite it before planning, or QC's deployers are
 removed.
 
-### Building prod (once)
-1. Create the Auth0 application "APIContext MCP (Prod)" in the `apimetrics` tenant (regular web app, callback
+### Rolling out (once, in this order)
+1. Move QC into the `qc` workspace (above) and apply it. From then on only `develop` can release QC.
+2. Merge this change into `main` (its prod release fails at its first step: there is no `prod` GitHub Environment
+   yet), create `develop` from `main`, and make `develop` the repository's default branch, so new pull requests target
+   QC rather than prod.
+3. Create the GitHub Environment `qc` and set its variables from `terraform output github_workflow` and
+   `terraform output deploy_env` in the `qc` workspace.
+4. Protect `main` (pull request required, no direct pushes) and `develop`, **before** building prod: once prod's
+   Workload Identity pool exists, any push to `main` releases to prod.
+5. For the hotfix workflow: install the GitHub App behind `ACTIONS_APP_ID` on this repository (with contents and pull
+   request write) and turn on *Allow auto-merge* in the repository settings.
+6. Create the Auth0 application "APIContext MCP (Prod)" in the `apimetrics` tenant (regular web app, callback
    `https://mcp.apimetrics.io/callback`) and put its client ID in `environments.tf`.
-2. `terraform workspace new prod`, then `TF_VAR_auth0_client_secret='…' terraform apply`.
-3. Add the A record from `terraform output dns_record` in Cloudflare (DNS only) and wait for the certificate to leave
+7. `terraform workspace new prod`, then `TF_VAR_auth0_client_secret='…' terraform apply`.
+8. Add the A record from `terraform output dns_record` in Cloudflare (DNS only) and wait for the certificate to leave
    `PROVISIONING`.
-4. Create the GitHub Environment `prod` and set its variables from `terraform output github_workflow` and
-   `terraform output deploy_env` (the same for `qc`).
-5. Release by merging `develop` into `main`; check `https://mcp.apimetrics.io/.well-known/oauth-authorization-server`
-   and a `claude mcp add` sign-in.
+9. Create the GitHub Environment `prod` and set its variables as in step 3, from the `prod` workspace.
+10. Release by merging `develop` into `main`; check `https://mcp.apimetrics.io/.well-known/oauth-authorization-server`
+    and a `claude mcp add` sign-in.
 
 ## How it fits with deploy.sh
 - Terraform builds and owns the service and everything around it, but **not the code**. The service starts on a
@@ -80,17 +96,19 @@ removed.
 ## Things to know
 - **Firestore, as a named database.** The project's `(default)` database is in Datastore mode (the APImetrics
   backend's NDB data) and the Firestore client cannot use a Datastore-mode database, so the server gets its own
-  Native-mode database named after the service (`FIRESTORE_DATABASE`), in `var.region`. Every document carries an
+  Native-mode database named after the service (`FIRESTORE_DATABASE`), in the environment's region. Every document carries an
   `expireAt` timestamp and a TTL policy per collection (`google_firestore_field`) deletes it once that passes; the
   collections are listed in `src/store/firestore.ts` and must match. The runtime account has `roles/datastore.user`
-  (Firestore IAM is project-wide; it covers the default database too). Deletion protection is on.
+  with an IAM condition limiting it to the server's own database (Firestore IAM is project-wide, and without the
+  condition it would reach the `(default)` database too, which in `viatests` is the production backend's data).
+  Deletion protection is on.
 - **One copy** (`min_instances = max_instances = 1`): grants and the selected project are in Firestore, but a live MCP
   session's transport is in the process, and a second copy would answer 404 to the first one's sessions. Clients then
   re-initialize, so more copies are a nuisance rather than a failure.
 - **No Google sign-in (IAP)**, unlike the dashboard: MCP clients, and Auth0's redirect back to `/callback`, must reach
   the server anonymously, and the server is its own OAuth 2.1 authorization server. `allUsers` therefore has
-  `roles/run.invoker`; the service's ingress is restricted to the load balancer so `var.domain` is the only address
-  it answers on, which matters because `MCP_SERVER_HOST` (redirect URIs, server metadata) is derived from it.
+  `roles/run.invoker`; the service's ingress is restricted to the load balancer so the environment's domain is the
+  only address it answers on, which matters because `MCP_SERVER_HOST` (redirect URIs, server metadata) is derived from it.
 - **The project** comes from `environments.tf`; it must already exist with billing linked.
 - **State** lives in the bucket `gs://apicontext-mcp-terraform/` (in `apimetrics-qc`), one object per workspace
   (`mcp/qc.tfstate`, `mcp/prod.tfstate`; prefix set in `versions.tf`), and contains the Auth0 client secret and the
@@ -106,7 +124,7 @@ removed.
   the certificate to Certificate Manager with a DNS authorization. The certificate stays `PROVISIONING` until the
   record exists, typically for up to an hour after.
 - **The old Worker is still deployed** at `mcp-qc.apicontext.com`, its Cloudflare custom domain. That is a different
-  name from `var.domain`, so it does not block the A record; remove the Worker in the Cloudflare dashboard once nothing
+  name from the QC domain, so it does not block the A record; remove the Worker in the Cloudflare dashboard once nothing
   connects to it. (Cloudflare will not let an A record be added for a name a Worker custom domain owns, so do not
   reuse that name for this service without removing the custom domain first.)
 - **Timeouts.** The service's request timeout is 3600 s, Cloud Run's maximum, because streamable HTTP MCP holds a

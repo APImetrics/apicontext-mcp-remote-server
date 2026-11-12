@@ -34,26 +34,30 @@ export function requiredRoutes(
   return routes;
 }
 
+/**
+ * The request a route sends: method and path with the path parameters' names blanked, since the server fills them in
+ * by position in the URL and a parameter renamed in one spec (`{call_id}` / `{id}`) is still the same request.
+ */
+const routeKey = (method: string, path: string) => `${method.toUpperCase()} ${path.replace(/\{[^}]*\}/g, "{}")}`;
+
 /** One message per route the spec lacks at the same method and path; empty when everything is there. */
-export function findIncompatibilities(routes: Route[], specText: string): string[] {
-  const spec = JSON.parse(specText);
+export function findIncompatibilities(routes: Route[], spec: { paths?: Record<string, unknown> }): string[] {
   const byId = new Map<string, string[]>();
   const routeKeys = new Set<string>();
   for (const [path, item] of Object.entries<any>(spec.paths ?? {})) {
     for (const m of METHODS) {
       const op = item?.[m];
       if (!op) continue;
-      const key = `${m.toUpperCase()} ${path}`;
-      routeKeys.add(key);
-      if (op.operationId) byId.set(op.operationId, [...(byId.get(op.operationId) ?? []), key]);
+      routeKeys.add(routeKey(m, path));
+      if (op.operationId) byId.set(op.operationId, [...(byId.get(op.operationId) ?? []), `${m.toUpperCase()} ${path}`]);
     }
   }
 
   const errors: string[] = [];
   const seen = new Set<string>();
   for (const r of routes) {
+    if (routeKeys.has(routeKey(r.method, r.path))) continue;
     const key = `${r.method.toUpperCase()} ${r.path}`;
-    if (routeKeys.has(key)) continue;
     const dedupe = `${r.operationId} ${key} ${r.usedBy}`;
     if (seen.has(dedupe)) continue;
     seen.add(dedupe);
