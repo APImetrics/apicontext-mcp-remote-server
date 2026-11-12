@@ -240,7 +240,7 @@ before the client calls this tool (it is annotated destructive).
 Protocol-level requirements are met: every tool has a `title` and
 `readOnlyHint`/`destructiveHint` (asserted by a test), OAuth 2.0 with DCR and
 CIMD, HTTPS only. The server advertises `title`, `websiteUrl` and an icon
-(`/icon.svg`) in its MCP implementation info.
+(`/icon.png`, the APImetrics mark, 400×400; also served as `/favicon.ico`) in its MCP implementation info.
 
 Before submitting to the Claude Connectors Directory, fill in:
 
@@ -253,7 +253,7 @@ Before submitting to the Claude Connectors Directory, fill in:
 | Setup instructions | "Add `https://mcp.apimetrics.io/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apimetrics.io`) |
 | Privacy policy | `/privacy` is a **placeholder** — replace with the published policy URL |
 | Support contact | support@apicontext.com (confirm) |
-| Icon | `/icon.svg` placeholder — replace with the brand mark (PNG 256×256 recommended) |
+| Icon | `/icon.png`: the APImetrics mark, 400×400 PNG (confirm it is the mark to list under) |
 | Screenshots | recent_failures → result_detail → run_and_collect flow |
 
 Operational notes for review: refreshed Auth0 tokens are persisted in the

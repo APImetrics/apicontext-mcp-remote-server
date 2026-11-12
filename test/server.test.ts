@@ -155,6 +155,18 @@ describe("OAuth 2.1 authorization server", () => {
     expect(rs).toMatchObject({ resource: "http://localhost/mcp", authorization_servers: ["http://localhost/"] });
   });
 
+  it("serves the connector icon as PNG, also as the favicon, and redirects its old address", async () => {
+    for (const path of ["/icon.png", "/favicon.ico"]) {
+      const res = await fetch(`${base}${path}`);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toMatch(/^image\/png/);
+      expect(Buffer.from(await res.arrayBuffer()).subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    }
+    const old = await fetch(`${base}/icon.svg`, { redirect: "manual" });
+    expect(old.status).toBe(301);
+    expect(old.headers.get("location")).toBe("/icon.png");
+  });
+
   it("registers a public client dynamically", async () => {
     const res = await fetch(`${base}/register`, {
       method: "POST",
@@ -279,6 +291,13 @@ describe("OAuth 2.1 authorization server", () => {
     expect(first.status).toBe(200);
     sessionId = first.headers.get("mcp-session-id")!;
     expect(sessionId).toBeTruthy();
+    const firstText = await first.text();
+    const initResult = (
+      first.headers.get("content-type")?.includes("text/event-stream")
+        ? JSON.parse(firstText.split("\n").find((l) => l.startsWith("data:"))!.slice(5))
+        : JSON.parse(firstText)
+    ).result;
+    expect(initResult.serverInfo.icons).toEqual([{ src: "http://localhost/icon.png", mimeType: "image/png", sizes: ["400x400"] }]);
     const call = (id: number, name: string, args: Record<string, unknown> = {}) =>
       init(accessToken, { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }, sessionId).then(parseResult);
 

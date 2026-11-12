@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { ApimOAuthProvider } from "./provider";
 import { LoginError } from "./provider";
+import { ICON_PNG } from "./icon";
 
 /**
  * The human-facing pages, and the one OAuth leg the SDK's router does not own:
@@ -35,12 +36,18 @@ export function authRouter(provider: ApimOAuthProvider): Router {
 
   // Basic landing page (helps humans who open the host directly).
   r.get("/", (_req, res) => {
-    res.type("text").send("APIcontext MCP server (QC). Connect an MCP client to /mcp. Privacy: /privacy");
+    res.type("text").send("APIcontext MCP server. Connect an MCP client to /mcp. Privacy: /privacy");
   });
 
-  // Connector icon referenced from the MCP server metadata.
+  // Connector icon, named in the MCP server's implementation info; also the favicon, for clients that show the host's.
+  for (const path of ["/icon.png", "/favicon.ico"]) {
+    r.get(path, (_req, res) => {
+      res.set("cache-control", "public, max-age=86400").type("image/png").send(ICON_PNG);
+    });
+  }
+  // The icon's earlier address, still named by sessions that started before it moved.
   r.get("/icon.svg", (_req, res) => {
-    res.set("cache-control", "public, max-age=86400").type("image/svg+xml").send(ICON_SVG);
+    res.redirect(301, "/icon.png");
   });
 
   // Privacy notice for the connector listing. Replace with the published policy.
@@ -54,11 +61,6 @@ export function authRouter(provider: ApimOAuthProvider): Router {
 
   return r;
 }
-
-const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
-  <rect width="256" height="256" rx="48" fill="#0f172a"/>
-  <text x="128" y="156" font-family="Inter, Helvetica, Arial, sans-serif" font-size="96" font-weight="700" fill="#38bdf8" text-anchor="middle">AC</text>
-</svg>`;
 
 const PRIVACY_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>APIcontext MCP — Privacy</title>
 <style>body{font-family:system-ui,sans-serif;max-width:720px;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#0f172a}</style></head>
