@@ -27,10 +27,9 @@ its settings; any other workspace, including `default`, stops the plan.
 | API | `https://qc-client.apimetrics.io` | `https://client.apimetrics.io` |
 | Released by GitHub Actions from | `develop` | `main` |
 
-Both use the audience `https://client.apimetrics.io`. The prod Auth0 app's client ID is empty in `environments.tf`
-until the app exists; `apply` refuses while it is. `create_source_deploy_repository` is `true` for prod because
-nothing has been seen to make `cloud-run-source-deploy` in `viatests`; if `apply` reports it already exists, set it
-to `false`.
+Both use the audience `https://client.apimetrics.io`. An environment with an empty Auth0 client ID is refused at
+`apply`. `create_source_deploy_repository` is `true` for prod: nothing had made `cloud-run-source-deploy` in
+`viatests`, so this plan creates it.
 
 ### Moving QC's existing state into the `qc` workspace (once)
 QC was built before workspaces, with its state at `mcp-qc/default.tfstate`. With the code from before this change

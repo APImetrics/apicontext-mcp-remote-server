@@ -27,11 +27,11 @@ locals {
       region               = "us-central1"
       service_name         = "apicontext-mcp-prod"
       domain               = "mcp.apimetrics.io"
-      dns_record_import_id = ""                   # none: Terraform creates the record
-      auth0_domain         = "auth.apimetrics.io" # custom domain of the apimetrics.auth0.com tenant
-      auth0_client_id      = ""                   # Auth0 app "APIContext MCP (Prod)": fill in once it exists; apply refuses while empty
+      dns_record_import_id = ""                                 # none: Terraform creates the record
+      auth0_domain         = "auth.apimetrics.io"               # custom domain of the apimetrics.auth0.com tenant
+      auth0_client_id      = "cAI3EH9OZdlAqU7NvDa57fHkAMYGAXkW" # Auth0 app "APIContext MCP (Prod)", APIm/infrastructure/auth0/mcp.tf
       api_base_url         = "https://client.apimetrics.io"
-      # Not yet checked in viatests. If apply fails because cloud-run-source-deploy already exists, set this to false.
+      # Nothing has made cloud-run-source-deploy in viatests (checked 2026-11-12), so Terraform creates it
       create_source_deploy_repository = true
       release_branch                  = "main" # .github/workflows/prod-deploy.yml
     }
