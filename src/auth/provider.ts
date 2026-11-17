@@ -121,7 +121,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     if (peek) this.checkBinding(peek, req);
     const pending = peek && (await this.store.pendingLogins.consume(loginId));
     if (!pending) {
-      const approved = allow ? await this.store.pendingLogins.get(approvedId) : undefined;
+      const approved = allow ? await this.approvedLogin(approvedId) : undefined;
       if (!approved?.consented) throw new LoginError("This sign-in has expired or was already answered. Start connecting again from your application.");
       this.checkBinding(approved, req);
       return this.auth0Url(approvedId, approved);
@@ -308,6 +308,19 @@ export class ApimOAuthProvider implements OAuthServerProvider {
         "This sign-in was started in a different browser, so it cannot be finished here. If you are connecting an " +
           "application, start again from it; if someone sent you this link, close this page.",
       );
+    }
+  }
+
+  /**
+   * The approved login, for a repeated Allow. A double click's second post can arrive after the first consumed the
+   * login but before it saved the approved one; the browser shows whichever response comes last, so wait briefly
+   * for that save rather than answer with an error.
+   */
+  private async approvedLogin(approvedId: string): Promise<PendingLogin | undefined> {
+    for (let attempt = 0; ; attempt++) {
+      const approved = await this.store.pendingLogins.get(approvedId);
+      if (approved || attempt === 4) return approved;
+      await new Promise((r) => setTimeout(r, 100));
     }
   }
 

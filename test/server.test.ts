@@ -370,6 +370,13 @@ describe("OAuth 2.1 authorization server", () => {
       expect(await (await callback(state, cookie)).text()).toContain("expired");
     });
 
+    it("sends both posts of a double-clicked Allow to Auth0", async () => {
+      const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
+      const [one, two] = await Promise.all([consent(loginId, "allow", cookie), consent(loginId, "allow", cookie)]);
+      expect([one.status, two.status]).toEqual([302, 302]);
+      expect(one.headers.get("location")).toBe(two.headers.get("location"));
+    });
+
     it("lets two logins started at the same moment in one browser, before it has any cookie, both finish", async () => {
       const [first, second] = await Promise.all([openAuthorize(authorizeUrl(clientId, challenge)), openAuthorize(authorizeUrl(clientId, challenge))]);
       expect(second.cookie.split("=")[0]).not.toBe(first.cookie.split("=")[0]);
