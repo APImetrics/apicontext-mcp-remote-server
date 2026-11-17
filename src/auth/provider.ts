@@ -1,20 +1,20 @@
-import type { Response } from "express";
+import type { Request, Response } from "express";
 import type { AuthorizationParams, OAuthServerProvider } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import type { OAuthRegisteredClientsStore } from "@modelcontextprotocol/sdk/server/auth/clients.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import { InvalidGrantError, InvalidRequestError, InvalidTargetError, InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthClientInformationFull, OAuthTokenRevocationRequest, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
 import type { Env, Props } from "../types";
-import type { GrantRecord, Store, TokenRecord } from "../store/types";
+import type { GrantRecord, PendingLogin, Store, TokenRecord } from "../store/types";
 import { buildAuthorizeUrl, exchangeCode, fetchUserInfo } from "./auth0";
 import { PropsCipher, hashToken, randomToken } from "./crypto";
 import { pkceChallenge } from "./pkce";
+import { PENDING_LOGIN_TTL_S, clearBinding, consentPage, newBinding, readBinding, setBinding, setPageHeaders } from "./consent";
 import { CIMD_CACHE_TTL_MS, fetchClientMetadataDocument, isClientIdMetadataUrl, type CimdDeps } from "./cimd";
 
 export const ACCESS_TOKEN_TTL_S = 60 * 60;
 export const REFRESH_TOKEN_TTL_S = 30 * 24 * 60 * 60;
 const AUTH_CODE_TTL_S = 5 * 60;
-const PENDING_LOGIN_TTL_S = 5 * 60;
 const CLIENT_SECRET_TTL_S = 30 * 24 * 60 * 60;
 
 /**
@@ -24,8 +24,11 @@ const CLIENT_SECRET_TTL_S = 30 * 24 * 60 * 60;
  * The MCP SDK's router owns the endpoints and the protocol checks; this class
  * owns what is remembered, in `store`, and how (tokens hashed, props encrypted).
  *
- *   /authorize → authorize(): park the client's request, send the user to Auth0
+ *   /authorize → authorize(): park the client's request, ask the user on our consent page
+ *   /consent   → decideConsent(): if they agree, send them to Auth0
  *   /callback  → completeLogin(): swap the Auth0 code for tokens, make the grant, send the client a code
+ * The consent decision and the callback are only accepted from the browser that
+ * opened /authorize (src/auth/consent.ts).
  *   /token     → exchangeAuthorizationCode() / exchangeRefreshToken()
  *   /mcp       → verifyAccessToken()
  */
@@ -76,31 +79,71 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     }
   }
 
+  /**
+   * Park the client's request and ask the user, on a page of our own, whether to connect this client and send them
+   * to its redirect URI (src/auth/consent.ts). Nothing goes to Auth0 until they agree (decideConsent).
+   */
   async authorize(client: OAuthClientInformationFull, params: AuthorizationParams, res: Response): Promise<void> {
     this.checkResource(params.resource);
-    const state = randomToken();
-    const codeVerifier = randomToken(64);
-    await this.store.pendingLogins.put(state, {
+    const binding = newBinding();
+    const loginId = randomToken();
+    await this.store.pendingLogins.put(loginId, {
       clientId: client.client_id,
       redirectUri: params.redirectUri,
       codeChallenge: params.codeChallenge,
       scopes: params.scopes ?? [],
       state: params.state,
       resource: params.resource?.href,
-      codeVerifier,
+      codeVerifier: randomToken(64),
+      bindingKey: binding.key,
+      browserBinding: hashToken(binding.value),
       expiresAt: Date.now() + PENDING_LOGIN_TTL_S * 1000,
     });
-    res.redirect(
-      302,
-      buildAuthorizeUrl(this.env, { state, redirectUri: this.callbackUrl, codeChallenge: await pkceChallenge(codeVerifier) }),
-    );
+    setBinding(res, binding, this.secureCookies);
+    setPageHeaders(res);
+    res.status(200).type("html").send(consentPage(client, params.redirectUri, loginId));
   }
 
-  /** Auth0 has sent the user back: finish the login and return where to send the MCP client. */
-  async completeLogin(state: string, auth0Code: string): Promise<string> {
-    const pending = await this.store.pendingLogins.get(state);
-    if (!pending) throw new LoginError("Login session expired — please try again");
-    await this.store.pendingLogins.delete(state);
+  /**
+   * The user answered the consent page for login `loginId`, in the browser that sent `req`. Returns where to send
+   * them: on to Auth0 if they agreed, back to the client with access_denied if not.
+   *
+   * Agreeing moves the login, atomically, to a new id derived from the old (approvedLoginId), which is the state
+   * Auth0 returns to /callback; /callback consumes it there. Cancelling consumes the login wherever it is, so a Cancel
+   * always wins: sent with an Allow, or after one (the user went back), it withdraws the approval. A repeated Allow
+   * (a double click) finds the approved login and is sent to the same place. Nothing is ever written back under an
+   * id once it is gone, so neither a cancelled nor a finished login can return.
+   */
+  async decideConsent(loginId: string, allow: boolean, req: Request, res: Response): Promise<string> {
+    const approvedId = approvedLoginId(loginId);
+    // The binding is checked on a read first, so an answer from the wrong browser does not spend the login. An
+    // approved login is never one the page asks about, so its id is not accepted as a login id.
+    const peek = await this.store.pendingLogins.get(loginId);
+    if (peek && !peek.consented) {
+      this.checkBinding(peek, req);
+      if (allow) {
+        const approved = await this.store.pendingLogins.move(loginId, approvedId, { consented: true });
+        if (approved) return this.auth0Url(approvedId, approved);
+      } else {
+        const pending = await this.store.pendingLogins.consume(loginId);
+        if (pending) return this.decline(pending, res);
+      }
+    }
+    // Answered already (or a concurrent answer got there first).
+    const approved = await this.store.pendingLogins.get(approvedId);
+    if (approved?.consented) {
+      this.checkBinding(approved, req);
+      if (allow) return this.auth0Url(approvedId, approved);
+      const withdrawn = await this.store.pendingLogins.consume(approvedId);
+      if (withdrawn) return this.decline(withdrawn, res);
+    }
+    throw new LoginError("This sign-in has expired or was already answered. Start connecting again from your application.");
+  }
+
+  /** Auth0 has sent the user back, in the browser that sent `req`: finish the login and return where to send the MCP client. */
+  async completeLogin(state: string, auth0Code: string, req: Request, res: Response): Promise<string> {
+    const pending = await this.finishAtCallback(state, req, res);
+    if (!pending.consented) throw new LoginError("This sign-in was not approved. Start connecting again from your application.");
 
     const tokens = await exchangeCode(this.env, { code: auth0Code, redirectUri: this.callbackUrl, codeVerifier: pending.codeVerifier });
     const user = await fetchUserInfo(this.env, tokens.access_token);
@@ -244,6 +287,61 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     await this.store.grants.update(grantId, { state });
   }
 
+  // ---- the browser a login belongs to ----
+
+  /** This server's own origin: the only one the consent form may be posted from. */
+  get origin(): string {
+    return new URL(this.env.MCP_SERVER_HOST).origin;
+  }
+
+  /** Served over HTTPS (always, when hosted): the cookie is then Secure and __Host- prefixed. */
+  private get secureCookies(): boolean {
+    return this.env.MCP_SERVER_HOST.startsWith("https://");
+  }
+
+  /** The request must carry the login's own binding cookie (src/auth/consent.ts). */
+  private checkBinding(pending: PendingLogin, req: Request): void {
+    const binding = pending.bindingKey ? readBinding(req, pending.bindingKey, this.secureCookies) : undefined;
+    if (!binding || hashToken(binding) !== pending.browserBinding) {
+      throw new LoginError(
+        "This sign-in was started in a different browser, so it cannot be finished here. If you are connecting an " +
+          "application, start again from it; if someone sent you this link, close this page.",
+      );
+    }
+  }
+
+  /**
+   * Auth0 sent the user back with an error instead of a code (they cancelled, or could not sign in): tell the client,
+   * so it stops waiting, rather than leave the user on a page of ours.
+   */
+  async failLogin(state: string, error: string, description: string | undefined, req: Request, res: Response): Promise<string> {
+    const pending = await this.finishAtCallback(state, req, res);
+    const code = OAUTH_AUTHORIZE_ERRORS.has(error) ? error : "server_error";
+    return errorRedirect(pending, code, description?.slice(0, 200) || `Sign-in failed: ${error}`.slice(0, 200));
+  }
+
+  /**
+   * The login Auth0's return names, consumed (a callback is tried once, whatever its outcome) and checked to belong
+   * to this browser, whose cookie for it is then removed.
+   */
+  private async finishAtCallback(state: string, req: Request, res: Response): Promise<PendingLogin> {
+    const pending = await this.store.pendingLogins.consume(state);
+    if (!pending) throw new LoginError("Login session expired — please try again");
+    this.checkBinding(pending, req);
+    clearBinding(res, pending.bindingKey, this.secureCookies);
+    return pending;
+  }
+
+  /** The user cancelled on the consent page: remove the login's cookie and tell the client access_denied. */
+  private decline(pending: PendingLogin, res: Response): string {
+    clearBinding(res, pending.bindingKey, this.secureCookies);
+    return errorRedirect(pending, "access_denied", "The user declined to connect the application");
+  }
+
+  private async auth0Url(state: string, pending: PendingLogin): Promise<string> {
+    return buildAuthorizeUrl(this.env, { state, redirectUri: this.callbackUrl, codeChallenge: await pkceChallenge(pending.codeVerifier) });
+  }
+
   // ---- internals ----
 
   /** A used refresh token was presented again: revoke everything on its grant and say why. */
@@ -305,6 +403,31 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     };
   }
 }
+
+/** The id an approved login is kept under, and the state Auth0 returns: derived, so a later answer can find it. */
+function approvedLoginId(loginId: string): string {
+  return hashToken(`approved:${loginId}`);
+}
+
+/** Where to send the user so the client learns its authorization request failed with `error`. */
+function errorRedirect(pending: PendingLogin, error: string, description: string): string {
+  const back = new URL(pending.redirectUri);
+  back.searchParams.set("error", error);
+  back.searchParams.set("error_description", description);
+  if (pending.state) back.searchParams.set("state", pending.state);
+  return back.href;
+}
+
+/** The error codes an authorization response may carry (RFC 6749 §4.1.2.1); anything else from Auth0 is a server_error. */
+const OAUTH_AUTHORIZE_ERRORS = new Set([
+  "invalid_request",
+  "unauthorized_client",
+  "access_denied",
+  "unsupported_response_type",
+  "invalid_scope",
+  "server_error",
+  "temporarily_unavailable",
+]);
 
 /** A login that cannot continue; shown to the person in the browser. */
 export class LoginError extends Error {}

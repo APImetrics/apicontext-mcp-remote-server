@@ -31,6 +31,12 @@ export interface KeyedStore<T extends { expiresAt: number; usedAt?: number }> {
    * a replay from a token that never existed. Absent or expired: undefined.
    */
   claim(id: string): Promise<{ value: T; first: boolean } | undefined>;
+  /**
+   * Take the record at `fromId` and keep it, with `patch` applied, at `toId`, as one indivisible step: like consume,
+   * of any number of concurrent callers (and consumers of `fromId`) exactly one receives the record, and `toId`
+   * exists from the moment `fromId` is gone. Absent or expired: undefined, and nothing is written.
+   */
+  move(fromId: string, toId: string, patch: Partial<T>): Promise<T | undefined>;
 }
 
 export interface ClientStore {
@@ -44,7 +50,14 @@ export interface GrantStore extends KeyedStore<GrantRecord> {
   update(id: string, patch: Partial<Pick<GrantRecord, "encryptedProps" | "state" | "expiresAt">>): Promise<void>;
 }
 
-/** Between /authorize and /callback: the MCP client's request, and our PKCE verifier for Auth0. Keyed by `state`. */
+/**
+ * Between /authorize and /callback: the MCP client's request, and our PKCE verifier for Auth0. Kept under the
+ * login id the consent page names until the user answers it, then (if they agree) under a new id, which is the
+ * `state` sent to Auth0; each is consumed when used, so an answer and a callback each happen once.
+ * `bindingKey` names the login's cookie and `browserBinding` is the hash of its value (src/auth/consent.ts): the
+ * consent decision and the callback are only accepted from the browser holding it. `consented` marks the record
+ * kept after the user agreed; only that one may finish at /callback.
+ */
 export interface PendingLogin {
   clientId: string;
   redirectUri: string;
@@ -53,6 +66,9 @@ export interface PendingLogin {
   state?: string;
   resource?: string;
   codeVerifier: string;
+  bindingKey: string;
+  browserBinding: string;
+  consented?: boolean;
   expiresAt: number;
 }
 

@@ -36,6 +36,10 @@ function fakeFirestore(): FirestoreLike & { dump(collection: string): Map<string
           if (!current) throw new Error("No document to update");
           col(r.name).set(r.id, { ...current, ...patch });
         },
+        set: (ref, value) => {
+          const r = asRef(ref);
+          col(r.name).set(r.id, { ...value });
+        },
         delete: (ref) => {
           const r = asRef(ref);
           col(r.name).delete(r.id);
@@ -94,6 +98,22 @@ describe("firestore store", () => {
     expect(await store.tokens.claim("t2")).toMatchObject({ first: true, value: { grantId: "g1" } });
     expect(await store.tokens.claim("t2")).toMatchObject({ first: false });
     expect((await store.tokens.get("t2"))?.usedAt).toBeTypeOf("number");
+  });
+
+  it("moves a record once, patched, with its TTL, and never an expired one", async () => {
+    const db = fakeFirestore();
+    const store = createFirestoreStore({ databaseId: "x" }, db);
+    const tok: TokenRecord = { kind: "refresh", clientId: "c1", grantId: "g1", scopes: [], expiresAt: future() };
+    await store.tokens.put("a", tok);
+    expect(await store.tokens.move("a", "b", { usedAt: 5 })).toMatchObject({ grantId: "g1", usedAt: 5 });
+    expect(await store.tokens.get("a")).toBeUndefined();
+    expect(await store.tokens.get("b")).toMatchObject({ grantId: "g1", usedAt: 5 });
+    expect(db.dump(COLLECTIONS.tokens).get("b")!.expireAt).toBeInstanceOf(Timestamp);
+    expect(await store.tokens.move("a", "c", {})).toBeUndefined();
+    await store.tokens.put("old", { ...tok, expiresAt: Date.now() - 1 });
+    expect(await store.tokens.move("old", "d", {})).toBeUndefined();
+    expect(db.dump(COLLECTIONS.tokens).has("d")).toBe(false);
+    expect(db.dump(COLLECTIONS.tokens).has("old")).toBe(false);
   });
 
   it("patches a grant, replacing the state map, and will not revive an expired or missing one", async () => {
