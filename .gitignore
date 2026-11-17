@@ -16,6 +16,8 @@ deploy.env
 terraform/.terraform/
 terraform/*.tfstate
 terraform/*.tfstate.*
+# a saved plan holds the variables it was made with, secrets included
+terraform/*.tfplan
 terraform/terraform.tfvars
 terraform/*.auto.tfvars
 terraform/crash.log

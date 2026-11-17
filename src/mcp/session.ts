@@ -70,7 +70,7 @@ export class McpSession implements CoreSession {
       version: SERVER_VERSION,
       title: "APIcontext",
       websiteUrl: "https://apicontext.com",
-      icons: [{ src: `${env.MCP_SERVER_HOST}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] }],
+      icons: [{ src: `${env.MCP_SERVER_HOST}/icon.png`, mimeType: "image/png", sizes: ["400x400"] }],
     });
 
     const api = new ApiClient(env, tokens, {

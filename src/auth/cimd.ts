@@ -71,12 +71,17 @@ export async function fetchClientMetadataDocument(clientId: string, deps: CimdDe
   return { ...doc, client_id: clientId, token_endpoint_auth_method: "none" };
 }
 
+/** A URL host name on this computer's loopback interface, where a native client listens for its redirect. */
+export function isLoopbackHostname(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+}
+
 /** A registered redirect: HTTPS, or plain HTTP on the loopback interface for native clients. */
 function allowedRedirect(uri: string): boolean {
   try {
     const u = new URL(uri);
     if (u.protocol === "https:") return true;
-    return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]");
+    return u.protocol === "http:" && isLoopbackHostname(u.hostname);
   } catch {
     return false;
   }

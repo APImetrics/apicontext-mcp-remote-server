@@ -43,6 +43,19 @@ describe("memory store", () => {
     expect(await store.tokens.get("t1")).toBeUndefined();
   });
 
+  it("moves a record to exactly one of concurrent movers and consumers, patched, and never back", async () => {
+    const store = createMemoryStore();
+    const rec: TokenRecord = { kind: "refresh", clientId: "c1", grantId: "g1", scopes: [], expiresAt: Date.now() + 60_000 };
+    await store.tokens.put("a", rec);
+    const results = await Promise.all([store.tokens.move("a", "b", { usedAt: 1 }), store.tokens.consume("a"), store.tokens.move("a", "c", {})]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await store.tokens.get("a")).toBeUndefined();
+    if (results[0]) expect(await store.tokens.get("b")).toMatchObject({ grantId: "g1", usedAt: 1 });
+    // Nothing to move: nothing is written.
+    expect(await store.tokens.move("a", "d", {})).toBeUndefined();
+    expect(await store.tokens.get("d")).toBeUndefined();
+  });
+
   it("claims a record for the first caller and tells later ones they are not first", async () => {
     const store = createMemoryStore();
     const rec: TokenRecord = { kind: "refresh", clientId: "c1", grantId: "g1", scopes: [], expiresAt: Date.now() + 60_000 };

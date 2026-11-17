@@ -54,6 +54,15 @@ function keyed<T extends { expiresAt: number; usedAt?: number }>(now: () => numb
       m.delete(id);
       return v && v.expiresAt > now() ? v : undefined;
     },
+    async move(fromId, toId, patch) {
+      // No await between the read, the delete and the write, so nothing else can see one without the other.
+      const v = m.get(fromId);
+      m.delete(fromId);
+      if (!v || v.expiresAt <= now()) return undefined;
+      const moved = { ...v, ...patch };
+      m.set(toId, moved);
+      return moved;
+    },
     async claim(id) {
       const v = m.get(id);
       if (!v || v.expiresAt <= now()) return undefined;
