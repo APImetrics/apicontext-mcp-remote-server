@@ -1,13 +1,31 @@
 import { TransformInputError } from "./errors";
 
-const MAX_MESSAGES = 5;
-const MAX_MESSAGE_CHARS = 200;
+const MAX_MESSAGES = 20;
+const MAX_FATAL_MESSAGES = 5;
+/** Agent log lines kept: the first LOG_HEAD and last LOG_TAIL when there are more. */
+const LOG_HEAD = 10;
+const LOG_TAIL = 20;
+const MAX_LINE_CHARS = 200;
 const SENSITIVE = /token|secret|password|authorization|cookie|api[-_]?key|set-cookie/i;
+/** Query strings can carry credentials, so URLs keep only scheme, host and path. */
+const URL_QUERY = /(https?:\/\/[^\s'"?]*)\?[^\s'"]*/gi;
+/** The server certificate block of the agent log; certificates are never returned. */
+const CERTIFICATE_LINE = /^(server certificate:|subject:|issuer:|start date:|expire date:|subjectaltname:|certificate level \d)/i;
+
+export type FailureStage = "dns" | "connect" | "tls" | "response" | "unknown";
+export type FailureReason =
+  | "resolve_failed"
+  | "refused"
+  | "unreachable"
+  | "timeout"
+  | "reset"
+  | "certificate"
+  | "tls_error";
 
 /**
  * Whitelist a `get-result?mode=full` response down to incident evidence.
  * Request/response bodies, headers and certificates are never passed through;
- * free-text messages are bounded and redacted.
+ * free-text messages and agent log lines are bounded and redacted.
  */
 export function summarizeResultDetail(args: Record<string, unknown>) {
   const { result } = args;
@@ -16,21 +34,20 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
   const m: Record<string, any> = r.meta ?? {};
   const timing: Record<string, any> = r.timing ?? m.timing ?? {};
   const category = typeof m.result_category === "string" ? m.result_category.toUpperCase() : null;
+  const httpCode = typeof m.http_code === "number" || typeof m.http_code === "string" ? Number(m.http_code) : null;
+  const url = str(m.url);
 
-  const messages: string[] = [];
-  const collect = (v: unknown) => {
-    if (messages.length >= MAX_MESSAGES) return;
-    if (typeof v === "string") {
-      const t = v.trim();
-      if (t && !SENSITIVE.test(t.split(/[:=]/)[0])) messages.push(t.length > MAX_MESSAGE_CHARS ? `${t.slice(0, MAX_MESSAGE_CHARS)}…` : t);
-    } else if (Array.isArray(v)) v.forEach(collect);
-    else if (v && typeof v === "object") {
-      const o = v as Record<string, unknown>;
-      collect(o.message ?? o.text ?? o.msg);
-    }
-  };
-  collect(r.messages ?? m.messages);
-  collect(r.log_messages ?? r.log ?? m.log_messages);
+  const messages = boundedLines(r.messages ?? m.messages, MAX_MESSAGES, sensitiveKey);
+  const fatalMessages = boundedLines(r.fatal_messages ?? m.fatal_messages, MAX_FATAL_MESSAGES, sensitiveKey);
+  // Agent log lines are raw client output, so any mention of a sensitive word drops the line.
+  const log = redactLines(
+    lines(r.log_messages ?? r.log ?? m.log_messages).filter((l) => !CERTIFICATE_LINE.test(l)),
+    (l) => SENSITIVE.test(l),
+  );
+
+  const target = connectionTarget(m, log);
+  const noResponse = httpCode === null || httpCode === 0;
+  const failed = category !== null && category !== "PASS" && category !== "SLOW";
 
   return {
     resultId: typeof r.id === "string" ? r.id : null,
@@ -39,13 +56,20 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
     result: str(m.result),
     callId: str(m.call_id),
     callName: str(m.call_name),
-    url: str(m.url),
+    url: url ? url.replace(URL_QUERY, "$1") : null,
     domain: str(m.domain),
     locationId: str(m.location_id),
     agentType: str(m.agent_type),
     startTime: str(m.start_time),
-    httpCode: typeof m.http_code === "number" || typeof m.http_code === "string" ? Number(m.http_code) : null,
+    httpCode,
     isRetry: typeof m.is_retry === "boolean" ? m.is_retry : null,
+    connection: {
+      sourceIp: publicIp(str(m.source_ip)),
+      destIp: target.ip,
+      destPort: target.port,
+      tlsVersion: str(m.tls_version),
+    },
+    failure: failed && noResponse ? classifyFailure(log, [...messages, ...fatalMessages], url) : null,
     timingMs: {
       dns: num(timing.dns),
       tcp: num(timing.tcp),
@@ -55,9 +79,121 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
       download: num(timing.download),
       total: num(timing.total),
     },
+    fatalMessages,
     messages,
-    note: "Request and response bodies, headers and certificates are intentionally omitted.",
+    log: headAndTail(log),
+    note:
+      "Request and response bodies, headers and certificates are intentionally omitted. " +
+      "log is the agent's connection log; failure is inferred from it and is null when the result got an HTTP response or no failure pattern matched.",
   };
+}
+
+/** Where the agent connected, or tried to: the result's dest_ip, else the last "Trying" log line. */
+function connectionTarget(m: Record<string, any>, log: string[]): { ip: string | null; port: number | null } {
+  const ip = str(m.dest_ip);
+  const port = typeof m.dest_port === "number" && m.dest_port > 0 ? m.dest_port : null;
+  if (ip) return { ip, port };
+  for (let i = log.length - 1; i >= 0; i--) {
+    const t = /Trying \[?([0-9A-Fa-f.:]+?)\]?:(\d+)/.exec(log[i]);
+    if (t) return { ip: t[1], port: Number(t[2]) };
+  }
+  return { ip: null, port };
+}
+
+/**
+ * Which stage a no-response failure stopped at, from the agent log. The
+ * result's timing fields cannot answer this: tcp is null even when the
+ * connection opened and the TLS handshake then stalled.
+ */
+function classifyFailure(log: string[], messages: string[], url: string | null) {
+  const text = [...log, ...messages];
+  const find = (re: RegExp) => text.find((l) => re.test(l)) ?? null;
+
+  const connected = log.some((l) => /^Connected to /.test(l));
+  const tlsDone = log.some((l) => /^SSL connection using /.test(l));
+  const https = /^https:/i.test(url ?? "");
+  const stageFromLog = (): FailureStage => {
+    if (!log.length) return "unknown";
+    if (!connected) return "connect";
+    if (https && !tlsDone) return "tls";
+    return "response";
+  };
+
+  const rules: [RegExp, FailureStage | null, FailureReason][] = [
+    [/could not resolve|couldn't resolve|name or service not known|nxdomain/i, "dns", "resolve_failed"],
+    [/connection refused/i, "connect", "refused"],
+    [/no route to host|network is unreachable/i, "connect", "unreachable"],
+    [/ssl certificate problem|certificate verify failed|certificate has expired/i, "tls", "certificate"],
+    [/ssl_error|ssl routines|tls alert|handshake failure/i, "tls", "tls_error"],
+    [/connection reset|recv failure|send failure|empty reply from server/i, null, "reset"],
+    [/timed out|timeout was reached/i, null, "timeout"],
+  ];
+  for (const [re, stage, reason] of rules) {
+    const evidence = find(re);
+    if (evidence) return { stage: stage ?? stageFromLog(), reason, evidence };
+  }
+  return null;
+}
+
+function sensitiveKey(line: string): boolean {
+  return SENSITIVE.test(line.split(/[:=]/)[0]);
+}
+
+function lines(v: unknown): string[] {
+  const out: string[] = [];
+  const collect = (x: unknown) => {
+    if (typeof x === "string") {
+      const t = x.trim();
+      if (t) out.push(t);
+    } else if (Array.isArray(x)) x.forEach(collect);
+    else if (x && typeof x === "object") {
+      const o = x as Record<string, unknown>;
+      collect(o.message ?? o.text ?? o.msg);
+    }
+  };
+  collect(v);
+  return out;
+}
+
+function redactLines(input: string[], drop: (line: string) => boolean): string[] {
+  return input
+    .filter((l) => !drop(l))
+    .map((l) => l.replace(URL_QUERY, "$1"))
+    .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l));
+}
+
+function boundedLines(v: unknown, max: number, drop: (line: string) => boolean): string[] {
+  return redactLines(lines(v), drop).slice(0, max);
+}
+
+/** Keep both ends of a long log: how the connection started and where it stopped. */
+function headAndTail(input: string[]): string[] {
+  if (input.length <= LOG_HEAD + LOG_TAIL) return input;
+  const omitted = input.length - LOG_HEAD - LOG_TAIL;
+  return [...input.slice(0, LOG_HEAD), `… ${omitted} line(s) omitted …`, ...input.slice(-LOG_TAIL)];
+}
+
+/**
+ * The agent's source address, only when it is public: that is the address a
+ * target's firewall sees. Container and private addresses are not useful to
+ * a customer and are returned as null.
+ */
+function publicIp(ip: string | null): string | null {
+  if (!ip) return null;
+  const v4 = /^(\d+)\.(\d+)\.\d+\.\d+$/.exec(ip);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    const priv =
+      a === 10 || a === 127 || a === 0 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 100 && b >= 64 && b <= 127);
+    return priv ? null : ip;
+  }
+  const lower = ip.toLowerCase();
+  if (lower === "::1" || lower === "::" || /^f[cd]/.test(lower) || /^fe[89ab]/.test(lower)) return null;
+  return ip.includes(":") ? ip : null;
 }
 
 function str(v: unknown): string | null {

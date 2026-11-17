@@ -211,10 +211,129 @@ describe("summarizeFailures", () => {
 describe("summarizeResultDetail", () => {
   it("bounds and redacts messages", () => {
     const long = "x".repeat(500);
-    const d = summarizeResultDetail({ result: { id: "r", meta: {}, messages: [long, "api_key=abc", ...Array(10).fill("m")] } });
-    expect(d.messages).toHaveLength(5);
+    const d = summarizeResultDetail({ result: { id: "r", meta: {}, messages: [long, "api_key=abc", ...Array(30).fill("m")] } });
+    expect(d.messages).toHaveLength(20);
     expect(d.messages[0].length).toBe(201);
     expect(d.messages).not.toContain("api_key=abc");
     expect(d.passed).toBeNull();
+    expect(d.failure).toBeNull();
+  });
+
+  // Shapes taken from real get-result?mode=full responses.
+  const connectTimeout = {
+    id: "r1",
+    meta: {
+      result_category: "FAIL",
+      result: "CONNECTION_ERROR",
+      http_code: 0,
+      url: "http://203.0.113.25/core/recv",
+      source_ip: "198.51.100.7",
+      dest_ip: "",
+      dest_port: 0,
+      fatal_messages: ["We could not connect to the API."],
+      log_messages: [
+        "Added 203.0.113.25:80:203.0.113.25 to DNS cache\n",
+        "Hostname 203.0.113.25 was found in DNS cache\n",
+        "  Trying 203.0.113.25:80...\n",
+        "Connection timed out after 30001 milliseconds\n",
+        "Closing connection\n",
+      ],
+      messages: [
+        "Queued at 2026-11-17 15:45:54.447365+00:00 UTC",
+        "Calling GET /core/recv",
+        "Checking for connection issue...",
+        "... no problem found.",
+        "Operation timeout. The specified time-out period was reached according to the conditions.",
+        "We could not connect to the API.",
+        "Connection timed out after 30001 milliseconds",
+      ],
+    },
+    timing: { dns: 0.035, tcp: null, handshake: null, total: 30001.58 },
+  };
+
+  it("keeps fatal messages, the full message list and the agent log", () => {
+    const d = summarizeResultDetail({ result: connectTimeout });
+    expect(d.fatalMessages).toEqual(["We could not connect to the API."]);
+    expect(d.messages).toHaveLength(7);
+    expect(d.messages.at(-1)).toBe("Connection timed out after 30001 milliseconds");
+    expect(d.log).toContain("Trying 203.0.113.25:80...");
+  });
+
+  it("classifies a TCP connect timeout and recovers the target from the log", () => {
+    const d = summarizeResultDetail({ result: connectTimeout });
+    expect(d.failure).toEqual({ stage: "connect", reason: "timeout", evidence: "Connection timed out after 30001 milliseconds" });
+    expect(d.connection).toEqual({ sourceIp: "198.51.100.7", destIp: "203.0.113.25", destPort: 80, tlsVersion: null });
+  });
+
+  it("classifies a timeout after the connection opened as a TLS stall", () => {
+    const d = summarizeResultDetail({
+      result: {
+        id: "r2",
+        meta: {
+          result_category: "FAIL",
+          http_code: 0,
+          url: "https://api.example.com/x",
+          source_ip: "172.17.0.2",
+          dest_ip: "203.0.113.148",
+          dest_port: 443,
+          log_messages: [
+            "  Trying 203.0.113.148:443...\n",
+            "Connected to api.example.com (203.0.113.148) port 443\n",
+            "ALPN: curl offers http/1.1\n",
+            "TLSv1.3 (OUT), TLS handshake, Client hello (1):\n",
+            "Connection timed out after 60001 milliseconds\n",
+          ],
+        },
+        timing: { tcp: null, handshake: null, total: 60001 },
+      },
+    });
+    expect(d.failure).toMatchObject({ stage: "tls", reason: "timeout" });
+    // A container address is not what the target's firewall sees.
+    expect(d.connection).toEqual({ sourceIp: null, destIp: "203.0.113.148", destPort: 443, tlsVersion: null });
+  });
+
+  it("classifies DNS, refused and reset failures, and leaves HTTP responses unclassified", () => {
+    const fail = (log: string[], url = "https://api.example.com/") =>
+      summarizeResultDetail({ result: { meta: { result_category: "FAIL", http_code: 0, url, log_messages: log } } }).failure;
+    expect(fail(["Could not resolve host: api.example.com"])).toMatchObject({ stage: "dns", reason: "resolve_failed" });
+    expect(fail(["  Trying 203.0.113.1:443...", "connect to 203.0.113.1 port 443 failed: Connection refused"])).toMatchObject({ stage: "connect", reason: "refused" });
+    expect(
+      fail(["Connected to api.example.com (203.0.113.1) port 443", "SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384", "Recv failure: Connection reset by peer"]),
+    ).toMatchObject({ stage: "response", reason: "reset" });
+    expect(fail(["Closing connection"])).toBeNull();
+    expect(fail([], "https://api.example.com/")).toBeNull();
+    const http = summarizeResultDetail({ result: { meta: { result_category: "FAIL", http_code: 503, log_messages: ["Connection timed out"] } } });
+    expect(http.failure).toBeNull();
+  });
+
+  it("drops certificate and sensitive log lines and strips query strings", () => {
+    const d = summarizeResultDetail({
+      result: {
+        meta: {
+          url: "https://api.example.com/v1?api_key=abc",
+          messages: ["Calling GET https://api.example.com/v1?key=abc"],
+          log_messages: [
+            "Server certificate:\n",
+            " subject: CN=api.example.com\n",
+            " issuer: C=US; O=Let's Encrypt; CN=R3\n",
+            " expire date: Jan 19 14:54:27 2027 GMT\n",
+            "  Certificate level 0: Public key type RSA (2048/112 Bits/secBits)\n",
+            "Authorization header sent\n",
+            "Issue another request to this URL: 'https://api.example.com/next?code=xyz'\n",
+          ],
+        },
+      },
+    });
+    expect(d.url).toBe("https://api.example.com/v1");
+    expect(d.messages).toEqual(["Calling GET https://api.example.com/v1"]);
+    expect(d.log).toEqual(["Issue another request to this URL: 'https://api.example.com/next'"]);
+  });
+
+  it("keeps both ends of a long log", () => {
+    const d = summarizeResultDetail({ result: { meta: { log_messages: Array.from({ length: 50 }, (_, i) => `line ${i}`) } } });
+    expect(d.log).toHaveLength(31);
+    expect(d.log[0]).toBe("line 0");
+    expect(d.log[10]).toBe("… 20 line(s) omitted …");
+    expect(d.log.at(-1)).toBe("line 49");
   });
 });
