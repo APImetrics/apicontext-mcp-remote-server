@@ -7,8 +7,12 @@ const LOG_HEAD = 10;
 const LOG_TAIL = 20;
 const MAX_LINE_CHARS = 200;
 const SENSITIVE = /token|secret|password|authorization|cookie|api[-_]?key|set-cookie/i;
-/** Query strings can carry credentials, so URLs keep only scheme, host and path. */
-const URL_QUERY = /(https?:\/\/[^\s'"?]*)\?[^\s'"]*/gi;
+/** curl names the user it authenticates as ("Server auth using Basic with user 'x'"). */
+const LOG_SENSITIVE = new RegExp(`${SENSITIVE.source}|\\bauth using\\b|with user\\b`, "i");
+/** Query strings can carry credentials, so URLs and paths keep no query (`?…` holding `=` or `&`). */
+const QUERY = /(^|[^\s'"?])\?(?=[^\s'"]*[=&])[^\s'"]*/g;
+/** Credentials embedded in a URL (scheme://user:pass@host). */
+const USERINFO = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s'"/@]+@/gi;
 /** The server certificate block of the agent log; certificates are never returned. */
 const CERTIFICATE_LINE = /^(server certificate:|subject:|issuer:|start date:|expire date:|subjectaltname:|certificate level \d)/i;
 
@@ -42,7 +46,7 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
   // Agent log lines are raw client output, so any mention of a sensitive word drops the line.
   const log = redactLines(
     lines(r.log_messages ?? r.log ?? m.log_messages).filter((l) => !CERTIFICATE_LINE.test(l)),
-    (l) => SENSITIVE.test(l),
+    (l) => LOG_SENSITIVE.test(l),
   );
 
   const target = connectionTarget(m, log);
@@ -56,7 +60,7 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
     result: str(m.result),
     callId: str(m.call_id),
     callName: str(m.call_name),
-    url: url ? url.replace(URL_QUERY, "$1") : null,
+    url: url ? scrub(url) : null,
     domain: str(m.domain),
     locationId: str(m.location_id),
     agentType: str(m.agent_type),
@@ -90,14 +94,21 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
 
 /** Where the agent connected, or tried to: the result's dest_ip, else the last "Trying" log line. */
 function connectionTarget(m: Record<string, any>, log: string[]): { ip: string | null; port: number | null } {
-  const ip = str(m.dest_ip);
-  const port = typeof m.dest_port === "number" && m.dest_port > 0 ? m.dest_port : null;
-  if (ip) return { ip, port };
+  let ip = str(m.dest_ip);
+  let port = typeof m.dest_port === "number" && m.dest_port > 0 ? m.dest_port : null;
+  if (ip && port) return { ip, port };
   for (let i = log.length - 1; i >= 0; i--) {
-    const t = /Trying \[?([0-9A-Fa-f.:]+?)\]?:(\d+)/.exec(log[i]);
-    if (t) return { ip: t[1], port: Number(t[2]) };
+    // curl writes "Trying 203.0.113.1:443..." or "Trying [2001:db8::1]:443...".
+    const t = /Trying (?:\[([0-9A-Fa-f:.]+)\]|(\d{1,3}(?:\.\d{1,3}){3})):(\d+)/.exec(log[i]);
+    if (!t) continue;
+    const triedIp = t[1] ?? t[2];
+    if (!ip || ip === triedIp) {
+      ip = triedIp;
+      port = port ?? Number(t[3]);
+    }
+    break;
   }
-  return { ip: null, port };
+  return { ip, port };
 }
 
 /**
@@ -158,8 +169,12 @@ function lines(v: unknown): string[] {
 function redactLines(input: string[], drop: (line: string) => boolean): string[] {
   return input
     .filter((l) => !drop(l))
-    .map((l) => l.replace(URL_QUERY, "$1"))
+    .map(scrub)
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l));
+}
+
+function scrub(line: string): string {
+  return line.replace(USERINFO, "$1").replace(QUERY, "$1");
 }
 
 function boundedLines(v: unknown, max: number, drop: (line: string) => boolean): string[] {
@@ -192,8 +207,11 @@ function publicIp(ip: string | null): string | null {
     return priv ? null : ip;
   }
   const lower = ip.toLowerCase();
-  if (lower === "::1" || lower === "::" || /^f[cd]/.test(lower) || /^fe[89ab]/.test(lower)) return null;
-  return ip.includes(":") ? ip : null;
+  if (!/^[0-9a-f:]+$/.test(lower) || !lower.includes(":")) return null;
+  // ::ffff:a.b.c.d (IPv4-mapped) fails the hex check above; mapped addresses
+  // in hex form, loopback, unique-local and link-local are not public.
+  if (lower === "::1" || lower === "::" || lower.startsWith("::ffff:") || /^f[cd]/.test(lower) || /^fe[89ab]/.test(lower)) return null;
+  return ip;
 }
 
 function str(v: unknown): string | null {

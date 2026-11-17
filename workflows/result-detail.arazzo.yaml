@@ -22,7 +22,8 @@ workflows:
       that started but never finished. Use it on a sampleResultId from
       recent_failures, or to check a pending run_and_collect result later.
       Request/response bodies, headers and certificates are never returned,
-      and query strings are stripped from URLs. Read-only. Requires
+      and query strings and embedded credentials are stripped from URLs.
+      Read-only. Requires
       select_project first.
     inputs:
       type: object

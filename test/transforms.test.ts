@@ -329,6 +329,38 @@ describe("summarizeResultDetail", () => {
     expect(d.log).toEqual(["Issue another request to this URL: 'https://api.example.com/next'"]);
   });
 
+  it("strips credentials from URLs, relative paths and curl auth lines", () => {
+    const d = summarizeResultDetail({
+      result: {
+        meta: {
+          url: "https://svc:pw@api.example.com/health",
+          messages: ["Calling GET /oauth/cb?code=SECRET&state=1", "Is the server up? yes"],
+          log_messages: ["Server auth using Basic with user 'svc'", "Proxy auth using Basic with user 'p'", "Trying 203.0.113.1:443..."],
+        },
+      },
+    });
+    expect(d.url).toBe("https://api.example.com/health");
+    expect(d.messages).toEqual(["Calling GET /oauth/cb", "Is the server up? yes"]);
+    expect(d.log).toEqual(["Trying 203.0.113.1:443..."]);
+  });
+
+  it("reads IPv6 and port-only targets from the log", () => {
+    const target = (meta: Record<string, unknown>) => summarizeResultDetail({ result: { meta } }).connection;
+    expect(target({ dest_ip: "", log_messages: ["Trying [2001:db8::1]:443..."] })).toMatchObject({ destIp: "2001:db8::1", destPort: 443 });
+    expect(target({ dest_ip: "203.0.113.5", dest_port: 0, log_messages: ["Trying 203.0.113.5:8443..."] })).toMatchObject({ destIp: "203.0.113.5", destPort: 8443 });
+    // A different address in the log (e.g. after a redirect) does not borrow its port.
+    expect(target({ dest_ip: "203.0.113.5", dest_port: 0, log_messages: ["Trying 198.51.100.9:80..."] })).toMatchObject({ destIp: "203.0.113.5", destPort: null });
+  });
+
+  it("returns only public source addresses", () => {
+    const src = (source_ip: string) => summarizeResultDetail({ result: { meta: { source_ip } } }).connection.sourceIp;
+    expect(src("35.200.211.197")).toBe("35.200.211.197");
+    expect(src("2600:1900::1")).toBe("2600:1900::1");
+    for (const ip of ["10.1.2.3", "172.17.0.2", "192.168.1.1", "100.64.0.1", "::1", "fd00::1", "fe80::1", "::ffff:172.17.0.2", "not-an-ip"]) {
+      expect(src(ip)).toBeNull();
+    }
+  });
+
   it("keeps both ends of a long log", () => {
     const d = summarizeResultDetail({ result: { meta: { log_messages: Array.from({ length: 50 }, (_, i) => `line ${i}`) } } });
     expect(d.log).toHaveLength(31);
