@@ -10,8 +10,8 @@ person deploying are in `../README.md` § Hosting on Google Cloud Run; this file
 cp terraform.tfvars.example terraform.tfvars   # deployers, and optionally the budget
 terraform init
 terraform workspace select qc                    # or prod
+export TF_VAR_cloudflare_api_token='…'           # Zone → DNS → Edit on apimetrics.io
 TF_VAR_auth0_client_secret='…' terraform apply   # the secret of that environment's Auth0 app
-terraform output dns_record                      # then add that A record in Cloudflare, DNS only (grey cloud)
 ```
 
 ## Environments (workspaces)
@@ -27,10 +27,9 @@ its settings; any other workspace, including `default`, stops the plan.
 | API | `https://qc-client.apimetrics.io` | `https://client.apimetrics.io` |
 | Released by GitHub Actions from | `develop` | `main` |
 
-Both use the audience `https://client.apimetrics.io`. The prod Auth0 app's client ID is empty in `environments.tf`
-until the app exists; `apply` refuses while it is. `create_source_deploy_repository` is `true` for prod because
-nothing has been seen to make `cloud-run-source-deploy` in `viatests`; if `apply` reports it already exists, set it
-to `false`.
+Both use the audience `https://client.apimetrics.io`. An environment with an empty Auth0 client ID is refused at
+`apply`. `create_source_deploy_repository` is `true` for prod: nothing had made `cloud-run-source-deploy` in
+`viatests`, so this plan creates it.
 
 ### Moving QC's existing state into the `qc` workspace (once)
 QC was built before workspaces, with its state at `mcp-qc/default.tfstate`. With the code from before this change
@@ -47,7 +46,7 @@ Then with this change (prefix `mcp`), in the same shell:
 terraform init -reconfigure
 terraform workspace new -state="$QC_STATE" qc   # creates the workspace with QC's state in it (a plain `state push`
                                                 # into a new workspace is refused: its empty state has another lineage)
-TF_VAR_auth0_client_secret='…' terraform plan
+TF_VAR_cloudflare_api_token='…' TF_VAR_auth0_client_secret='…' terraform plan
 rm "$QC_STATE"
 ```
 
@@ -73,14 +72,14 @@ removed.
    Workload Identity pool exists, any push to `main` releases to prod.
 5. For the hotfix workflow: install the GitHub App behind `ACTIONS_APP_ID` on this repository (with contents and pull
    request write) and turn on *Allow auto-merge* in the repository settings.
-6. Create the Auth0 application "APIContext MCP (Prod)" in the `apimetrics` tenant (regular web app, callback
-   `https://mcp.apimetrics.io/callback`) and put its client ID in `environments.tf`.
-7. `terraform workspace new prod`, then `TF_VAR_auth0_client_secret='…' terraform apply`.
-8. Add the A record from `terraform output dns_record` in Cloudflare (DNS only) and wait for the certificate to leave
-   `PROVISIONING`.
-9. Create the GitHub Environment `prod` and set its variables as in step 3, from the `prod` workspace.
-10. Release by merging `develop` into `main`; check `https://mcp.apimetrics.io/.well-known/oauth-authorization-server`
-    and a `claude mcp add` sign-in.
+6. Apply `../APIm/infrastructure/auth0` (the APIm repo, checked out next to this one) in `prod-2025-10`, which creates the Auth0 application "APIContext MCP (Prod)"
+   (`auth0/mcp.tf`), and put its `terraform output mcp_client_id` in `environments.tf`.
+7. `terraform workspace new prod`, then `TF_VAR_auth0_client_secret='…' terraform apply` with
+   `TF_VAR_cloudflare_api_token` set (see **The DNS record** under Things to know). It also creates the DNS record;
+   wait for the certificate to leave `PROVISIONING`.
+8. Create the GitHub Environment `prod` and set its variables as in step 3, from the `prod` workspace.
+9. Release by merging `develop` into `main`; check `https://mcp.apimetrics.io/.well-known/oauth-authorization-server`
+   and a `claude mcp add` sign-in.
 
 ## How it fits with deploy.sh
 - Terraform builds and owns the service and everything around it, but **not the code**. The service starts on a
@@ -145,4 +144,16 @@ removed.
   `<service_name>-deployer`, a member of the same deployer bindings as the people in `deployers`. The provider only
   accepts that one branch. The workflow reads the provider and account from the GitHub Environment's variables;
   `terraform output github_workflow` prints them.
-- **Not covered:** the Cloudflare DNS record, and creating the project.
+- **The DNS record** (`dns.tf`) is an A record in the Cloudflare zone `apimetrics.io`, DNS only, pointing at the load
+  balancer's address. Terraform needs a Cloudflare API token with Zone → DNS → Edit on that zone, passed as
+  `TF_VAR_cloudflare_api_token`. The one cert-manager uses works: `cloudflare.api_token` in the APIm repo's
+  `infrastructure/conf/<env>/credentials.yml`. With the APIm repo checked out next to this one, from this repo's root:
+  ```bash
+  export TF_VAR_cloudflare_api_token=$(node -e 'console.log(require("yaml").parse(require("fs").readFileSync(process.argv[1], "utf8")).cloudflare.api_token)' ../APIm/infrastructure/conf/qc/credentials.yml)
+  ```
+  It is an account token, so Cloudflare's user-token check (`/user/tokens/verify`) reports it invalid even though it
+  can edit the zone. QC's record was added by hand before; `dns_record_import_id` in `environments.tf`
+  names it, and the `import` block in `dns.tf` adopts it on the next apply rather than adding a second one.
+- **The Auth0 applications** are managed in `../APIm/infrastructure/auth0` (`mcp.tf`, settings in each environment's
+  `conf/<env>/config.yml`); only their client IDs are copied here.
+- **Not covered:** creating the project.

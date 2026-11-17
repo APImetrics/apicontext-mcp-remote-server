@@ -311,8 +311,9 @@ the tool call that triggered the refresh completes.
 
 `terraform/` builds the hosting (secrets, service account, Firestore database and TTL policies, the Cloud Run
 service, the load balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases
-the code to it with `gcloud run deploy --source .` using the `Dockerfile`. The DNS record is added by hand in
-Cloudflare.
+the code to it with `gcloud run deploy --source .` using the `Dockerfile`. Terraform also keeps the domain's DNS
+record in Cloudflare; the Auth0 applications are managed in the APIm repo, `../APIm/infrastructure/auth0` when the two
+repos are checked out side by side.
 
 Each environment is a Terraform workspace (`qc`, `prod`); its project, region, domain, Auth0 and API settings are in
 `terraform/environments.tf`.
@@ -321,8 +322,8 @@ Each environment is a Terraform workspace (`qc`, `prod`); its project, region, d
 # Once per environment: the state bucket (commands in terraform/versions.tf), then the hosting
 cd terraform && terraform init
 terraform workspace select qc    # or prod
+export TF_VAR_cloudflare_api_token='…'   # Zone → DNS → Edit on apimetrics.io (the domain's A record)
 TF_VAR_auth0_client_secret='…' terraform apply
-terraform output dns_record      # add this A record in Cloudflare, DNS only (grey cloud)
 
 # Each release (typecheck and tests first; nothing is released if one fails)
 ./deploy.sh --check              # what would be released, and to where
