@@ -31,6 +31,12 @@ export interface KeyedStore<T extends { expiresAt: number; usedAt?: number }> {
    * a replay from a token that never existed. Absent or expired: undefined.
    */
   claim(id: string): Promise<{ value: T; first: boolean } | undefined>;
+  /**
+   * Take the record at `fromId` and keep it, with `patch` applied, at `toId`, as one indivisible step: like consume,
+   * of any number of concurrent callers (and consumers of `fromId`) exactly one receives the record, and `toId`
+   * exists from the moment `fromId` is gone. Absent or expired: undefined, and nothing is written.
+   */
+  move(fromId: string, toId: string, patch: Partial<T>): Promise<T | undefined>;
 }
 
 export interface ClientStore {

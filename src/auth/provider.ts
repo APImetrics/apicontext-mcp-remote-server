@@ -9,7 +9,7 @@ import type { GrantRecord, PendingLogin, Store, TokenRecord } from "../store/typ
 import { buildAuthorizeUrl, exchangeCode, fetchUserInfo } from "./auth0";
 import { PropsCipher, hashToken, randomToken } from "./crypto";
 import { pkceChallenge } from "./pkce";
-import { PENDING_LOGIN_TTL_S, consentPage, newBinding, readBinding, setBinding, setPageHeaders } from "./consent";
+import { PENDING_LOGIN_TTL_S, clearBinding, consentPage, newBinding, readBinding, setBinding, setPageHeaders } from "./consent";
 import { CIMD_CACHE_TTL_MS, fetchClientMetadataDocument, isClientIdMetadataUrl, type CimdDeps } from "./cimd";
 
 export const ACCESS_TOKEN_TTL_S = 60 * 60;
@@ -108,42 +108,41 @@ export class ApimOAuthProvider implements OAuthServerProvider {
    * The user answered the consent page for login `loginId`, in the browser that sent `req`. Returns where to send
    * them: on to Auth0 if they agreed, back to the client with access_denied if not.
    *
-   * The answer consumes the login, so of any number of answers (a double click, Allow racing Cancel) exactly one
-   * counts. Agreeing keeps the login under a new id, derived from the old, which is the state Auth0 returns to
-   * /callback; /callback consumes that in turn. Nothing ever writes a login back after it is consumed, so neither a
-   * cancelled nor a finished login can come back. A repeated Allow after the first only reads the approved login, to
-   * send the browser to the same place.
+   * Agreeing moves the login, atomically, to a new id derived from the old (approvedLoginId), which is the state
+   * Auth0 returns to /callback; /callback consumes it there. Cancelling consumes the login wherever it is, so a Cancel
+   * always wins: sent with an Allow, or after one (the user went back), it withdraws the approval. A repeated Allow
+   * (a double click) finds the approved login and is sent to the same place. Nothing is ever written back under an
+   * id once it is gone, so neither a cancelled nor a finished login can return.
    */
-  async decideConsent(loginId: string, req: Request, allow: boolean): Promise<string> {
+  async decideConsent(loginId: string, allow: boolean, req: Request, res: Response): Promise<string> {
     const approvedId = approvedLoginId(loginId);
-    // Checked on a read first, so an answer from the wrong browser is refused without spending the login.
+    // The binding is checked on a read first, so an answer from the wrong browser does not spend the login. An
+    // approved login is never one the page asks about, so its id is not accepted as a login id.
     const peek = await this.store.pendingLogins.get(loginId);
-    if (peek) this.checkBinding(peek, req);
-    const pending = peek && (await this.store.pendingLogins.consume(loginId));
-    if (!pending) {
-      const approved = allow ? await this.approvedLogin(approvedId) : undefined;
-      if (!approved?.consented) throw new LoginError("This sign-in has expired or was already answered. Start connecting again from your application.");
+    if (peek && !peek.consented) {
+      this.checkBinding(peek, req);
+      if (allow) {
+        const approved = await this.store.pendingLogins.move(loginId, approvedId, { consented: true });
+        if (approved) return this.auth0Url(approvedId, approved);
+      } else {
+        const pending = await this.store.pendingLogins.consume(loginId);
+        if (pending) return this.decline(pending, res);
+      }
+    }
+    // Answered already (or a concurrent answer got there first).
+    const approved = await this.store.pendingLogins.get(approvedId);
+    if (approved?.consented) {
       this.checkBinding(approved, req);
-      return this.auth0Url(approvedId, approved);
+      if (allow) return this.auth0Url(approvedId, approved);
+      const withdrawn = await this.store.pendingLogins.consume(approvedId);
+      if (withdrawn) return this.decline(withdrawn, res);
     }
-    if (!allow) {
-      const back = new URL(pending.redirectUri);
-      back.searchParams.set("error", "access_denied");
-      back.searchParams.set("error_description", "The user declined to connect the application");
-      if (pending.state) back.searchParams.set("state", pending.state);
-      return back.href;
-    }
-    const approved = { ...pending, consented: true };
-    await this.store.pendingLogins.put(approvedId, approved);
-    return this.auth0Url(approvedId, approved);
+    throw new LoginError("This sign-in has expired or was already answered. Start connecting again from your application.");
   }
 
   /** Auth0 has sent the user back, in the browser that sent `req`: finish the login and return where to send the MCP client. */
-  async completeLogin(state: string, auth0Code: string, req: Request): Promise<string> {
-    // Consumed before anything is checked: a pending login is tried once, whatever the outcome.
-    const pending = await this.store.pendingLogins.consume(state);
-    if (!pending) throw new LoginError("Login session expired — please try again");
-    this.checkBinding(pending, req);
+  async completeLogin(state: string, auth0Code: string, req: Request, res: Response): Promise<string> {
+    const pending = await this.finishAtCallback(state, req, res);
     if (!pending.consented) throw new LoginError("This sign-in was not approved. Start connecting again from your application.");
 
     const tokens = await exchangeCode(this.env, { code: auth0Code, redirectUri: this.callbackUrl, codeVerifier: pending.codeVerifier });
@@ -312,16 +311,31 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   }
 
   /**
-   * The approved login, for a repeated Allow. A double click's second post can arrive after the first consumed the
-   * login but before it saved the approved one; the browser shows whichever response comes last, so wait briefly
-   * for that save rather than answer with an error.
+   * Auth0 sent the user back with an error instead of a code (they cancelled, or could not sign in): tell the client,
+   * so it stops waiting, rather than leave the user on a page of ours.
    */
-  private async approvedLogin(approvedId: string): Promise<PendingLogin | undefined> {
-    for (let attempt = 0; ; attempt++) {
-      const approved = await this.store.pendingLogins.get(approvedId);
-      if (approved || attempt === 4) return approved;
-      await new Promise((r) => setTimeout(r, 100));
-    }
+  async failLogin(state: string, error: string, description: string | undefined, req: Request, res: Response): Promise<string> {
+    const pending = await this.finishAtCallback(state, req, res);
+    const code = OAUTH_AUTHORIZE_ERRORS.has(error) ? error : "server_error";
+    return errorRedirect(pending, code, description?.slice(0, 200) || `Sign-in failed: ${error}`.slice(0, 200));
+  }
+
+  /**
+   * The login Auth0's return names, consumed (a callback is tried once, whatever its outcome) and checked to belong
+   * to this browser, whose cookie for it is then removed.
+   */
+  private async finishAtCallback(state: string, req: Request, res: Response): Promise<PendingLogin> {
+    const pending = await this.store.pendingLogins.consume(state);
+    if (!pending) throw new LoginError("Login session expired — please try again");
+    this.checkBinding(pending, req);
+    clearBinding(res, pending.bindingKey, this.secureCookies);
+    return pending;
+  }
+
+  /** The user cancelled on the consent page: remove the login's cookie and tell the client access_denied. */
+  private decline(pending: PendingLogin, res: Response): string {
+    clearBinding(res, pending.bindingKey, this.secureCookies);
+    return errorRedirect(pending, "access_denied", "The user declined to connect the application");
   }
 
   private async auth0Url(state: string, pending: PendingLogin): Promise<string> {
@@ -390,10 +404,30 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   }
 }
 
-/** The id an approved login is kept under, and the state Auth0 returns: derived, so a repeated Allow can find it. */
+/** The id an approved login is kept under, and the state Auth0 returns: derived, so a later answer can find it. */
 function approvedLoginId(loginId: string): string {
   return hashToken(`approved:${loginId}`);
 }
+
+/** Where to send the user so the client learns its authorization request failed with `error`. */
+function errorRedirect(pending: PendingLogin, error: string, description: string): string {
+  const back = new URL(pending.redirectUri);
+  back.searchParams.set("error", error);
+  back.searchParams.set("error_description", description);
+  if (pending.state) back.searchParams.set("state", pending.state);
+  return back.href;
+}
+
+/** The error codes an authorization response may carry (RFC 6749 §4.1.2.1); anything else from Auth0 is a server_error. */
+const OAUTH_AUTHORIZE_ERRORS = new Set([
+  "invalid_request",
+  "unauthorized_client",
+  "access_denied",
+  "unsupported_response_type",
+  "invalid_scope",
+  "server_error",
+  "temporarily_unavailable",
+]);
 
 /** A login that cannot continue; shown to the person in the browser. */
 export class LoginError extends Error {}

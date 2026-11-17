@@ -34,7 +34,7 @@ export function authRouter(provider: ApimOAuthProvider): Router {
       return;
     }
     try {
-      res.redirect(302, await provider.decideConsent(login, req, decision === "allow"));
+      res.redirect(302, await provider.decideConsent(login, decision === "allow", req, res));
     } catch (e) {
       if (e instanceof LoginError) {
         res.status(400).type("text").send(e.message);
@@ -48,7 +48,15 @@ export function authRouter(provider: ApimOAuthProvider): Router {
   r.get("/callback", async (req, res) => {
     const q = req.query as Record<string, string | undefined>;
     if (q.error) {
-      res.status(400).type("text").send(`Login failed: ${q.error} ${q.error_description ?? ""}`);
+      // Auth0 could not sign the user in (or they cancelled there): send them back to the client with the error, so it
+      // stops waiting. Only when the login is this browser's; otherwise just say what happened.
+      try {
+        if (!q.state) throw new LoginError("Missing state");
+        res.redirect(302, await provider.failLogin(q.state, q.error, q.error_description, req, res));
+      } catch (e) {
+        if (!(e instanceof LoginError)) console.error(JSON.stringify({ event: "login_failed", message: e instanceof Error ? e.message : String(e) }));
+        res.status(400).type("text").send(`Login failed: ${q.error} ${q.error_description ?? ""}`);
+      }
       return;
     }
     if (!q.code || !q.state) {
@@ -56,7 +64,7 @@ export function authRouter(provider: ApimOAuthProvider): Router {
       return;
     }
     try {
-      res.redirect(302, await provider.completeLogin(q.state, q.code, req));
+      res.redirect(302, await provider.completeLogin(q.state, q.code, req, res));
     } catch (e) {
       if (e instanceof LoginError) {
         res.status(400).type("text").send(e.message);

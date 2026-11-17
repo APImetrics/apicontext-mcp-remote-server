@@ -282,7 +282,9 @@ describe("OAuth 2.1 authorization server", () => {
       expect(page.headers.get("cache-control")).toBe("no-store");
       // no-referrer would make browsers post the form with `Origin: null`, which /consent refuses.
       expect(page.headers.get("referrer-policy")).toBe("same-origin");
-      expect(page.headers.get("set-cookie")).toMatch(/^mcp_login_[\w-]{16}=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
+      const setCookie = page.headers.get("set-cookie")!;
+      expect(setCookie).toMatch(/^mcp_login_[\w-]{16}=[\w-]{43}; /);
+      for (const attr of ["Max-Age=600", "Path=/", "HttpOnly", "SameSite=Lax"]) expect(setCookie.split("; ")).toContain(attr);
       expect(html).not.toContain("<script>");
       expect(html).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
       expect(html).toContain("attacker.example");
@@ -341,21 +343,69 @@ describe("OAuth 2.1 authorization server", () => {
       expect((await consent(loginId, "allow", cookie)).status).toBe(400);
     });
 
-    it("counts exactly one of an Allow and a Cancel sent together", async () => {
+    it("lets a Cancel win over an Allow sent with it: the client hears access_denied and the login cannot finish", async () => {
       for (let i = 0; i < 5; i++) {
         const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
         const [allow, deny] = await Promise.all([consent(loginId, "allow", cookie), consent(loginId, "deny", cookie)]);
-        const won = [allow, deny].filter((r) => r.status === 302);
-        expect(won).toHaveLength(1);
-        const toAuth0 = won[0].headers.get("location")!.startsWith("https://qc-auth.example/");
-        // If Allow won, the login finishes once; if Cancel won, there is nothing to finish.
-        if (toAuth0) {
-          const state = new URL(won[0].headers.get("location")!).searchParams.get("state")!;
-          expect((await callback(state, cookie)).status).toBe(302);
+        expect(deny.status).toBe(302);
+        expect(new URL(deny.headers.get("location")!).searchParams.get("error")).toBe("access_denied");
+        // Whether the Allow got to Auth0 first or not, there is nothing left to finish.
+        if (allow.status === 302) {
+          const state = new URL(allow.headers.get("location")!).searchParams.get("state")!;
+          expect(await (await callback(state, cookie)).text()).toContain("expired");
         } else {
-          expect((await consent(loginId, "allow", cookie)).status).toBe(400);
+          expect(allow.status).toBe(400);
         }
       }
+    });
+
+    it("withdraws an approval when the user goes back and cancels", async () => {
+      const { loginId, state, cookie } = await approve();
+      const denied = await consent(loginId, "deny", cookie);
+      expect(denied.status).toBe(302);
+      expect(new URL(denied.headers.get("location")!).searchParams.get("error")).toBe("access_denied");
+      expect(await (await callback(state, cookie)).text()).toContain("expired");
+    });
+
+    it("does not take an approved login's id (the Auth0 state) as a login to answer", async () => {
+      const { state, cookie } = await approve();
+      expect((await consent(state, "allow", cookie)).status).toBe(400);
+      expect((await consent(state, "deny", cookie)).status).toBe(400);
+      expect((await callback(state, cookie)).status).toBe(302); // still finishes normally
+    });
+
+    it("removes the login's cookie once the callback has finished it", async () => {
+      const { state, cookie } = await approve();
+      const back = await callback(state, cookie);
+      expect(back.status).toBe(302);
+      const cleared = back.headers.get("set-cookie")!;
+      expect(cleared.startsWith(`${cookie.split("=")[0]}=;`)).toBe(true);
+      expect(cleared).toContain("Expires=Thu, 01 Jan 1970");
+    });
+
+    it("sends Auth0's error back to the client, from the browser the login belongs to only", async () => {
+      const { state } = await approve();
+      // Another browser is only told what happened, and the login is spent.
+      const elsewhere = await fetch(`${base}/callback?error=access_denied&error_description=nope&state=${state}`, noRedirect);
+      expect(elsewhere.status).toBe(400);
+      expect(await elsewhere.text()).toContain("Login failed: access_denied");
+
+      const second = await approve();
+      const back = await fetch(`${base}/callback?error=access_denied&error_description=User%20cancelled&state=${second.state}`, {
+        ...noRedirect,
+        headers: { cookie: second.cookie },
+      });
+      expect(back.status).toBe(302);
+      const to = new URL(back.headers.get("location")!);
+      expect(to.origin + to.pathname).toBe("http://localhost:9999/cb");
+      expect(to.searchParams.get("error")).toBe("access_denied");
+      expect(to.searchParams.get("error_description")).toBe("User cancelled");
+      expect(back.headers.get("set-cookie")).toContain("Expires=Thu, 01 Jan 1970");
+
+      // An error code an authorization response cannot carry becomes server_error.
+      const third = await approve();
+      const odd = await fetch(`${base}/callback?error=login_required&state=${third.state}`, { ...noRedirect, headers: { cookie: third.cookie } });
+      expect(new URL(odd.headers.get("location")!).searchParams.get("error")).toBe("server_error");
     });
 
     it("sends a repeated Allow to the same place, and a finished login cannot be revived by another", async () => {

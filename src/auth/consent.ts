@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
-import { isClientIdMetadataUrl } from "./cimd";
+import { isClientIdMetadataUrl, isLoopbackHostname } from "./cimd";
 import { randomToken } from "./crypto";
 
 /**
@@ -51,15 +51,20 @@ export function readBinding(req: Request, bindingKey: string, secure: boolean): 
   return undefined;
 }
 
+/** HttpOnly, and SameSite=Lax: sent on the top-level redirect back from Auth0, but not on a cross-site form post. */
+const cookieOptions = (secure: boolean) => ({ path: "/", httpOnly: true, sameSite: "lax" as const, secure });
+
 /**
- * Set a login's binding cookie. HttpOnly, and SameSite=Lax: sent on the top-level redirect back from Auth0, but not
- * on a cross-site form post, so another site cannot submit the consent form for the user. It lasts as long as the
- * pending login.
+ * Set a login's binding cookie, for as long as the pending login lasts. Being SameSite=Lax, it stays behind on a
+ * cross-site post, so another site cannot submit the consent form for the user.
  */
 export function setBinding(res: Response, binding: { value: string; key: string }, secure: boolean): void {
-  const attrs = [`${cookieName(binding.key, secure)}=${binding.value}`, "Path=/", "HttpOnly", "SameSite=Lax", `Max-Age=${PENDING_LOGIN_TTL_S}`];
-  if (secure) attrs.push("Secure");
-  res.append("set-cookie", attrs.join("; "));
+  res.cookie(cookieName(binding.key, secure), binding.value, { ...cookieOptions(secure), maxAge: PENDING_LOGIN_TTL_S * 1000 });
+}
+
+/** Remove a finished login's cookie, so a browser that connects often does not collect them for ten minutes each. */
+export function clearBinding(res: Response, bindingKey: string, secure: boolean): void {
+  res.clearCookie(cookieName(bindingKey, secure), cookieOptions(secure));
 }
 
 /** Headers for the consent page: never framed (no clickjacking the Allow button), never cached, no scripts. */
@@ -84,8 +89,7 @@ const escapeHtml = (s: string): string =>
 export function describeRedirect(redirectUri: string): string {
   const u = new URL(redirectUri);
   if (!u.host) return redirectUri;
-  const loopback = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
-  if (loopback) return `${u.host} (an app on this computer)`;
+  if (isLoopbackHostname(u.hostname)) return `${u.host} (an app on this computer)`;
   return u.protocol === "https:" ? u.host : `${u.protocol}//${u.host}`;
 }
 

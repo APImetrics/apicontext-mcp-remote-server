@@ -31,6 +31,7 @@ export interface SnapshotLike {
 export interface TransactionLike {
   get(ref: DocLike): Promise<SnapshotLike>;
   update(ref: DocLike, data: DocumentData): unknown;
+  set(ref: DocLike, data: DocumentData): unknown;
   delete(ref: DocLike): unknown;
 }
 export const COLLECTIONS = {
@@ -130,6 +131,20 @@ function keyed<T extends { expiresAt: number; usedAt?: number }>(db: FirestoreLi
         if (!data) return undefined;
         tx.delete(ref);
         return expired(data) ? undefined : strip<T>(data);
+      });
+    },
+    async move(fromId, toId, patch) {
+      // One transaction: of concurrent movers and consumers of fromId, only the first commit sees it.
+      const from = col.doc(fromId);
+      const to = col.doc(toId);
+      return db.runTransaction(async (tx) => {
+        const data = (await tx.get(from)).data();
+        if (!data) return undefined;
+        tx.delete(from);
+        if (expired(data)) return undefined;
+        const moved = { ...strip<T>(data), ...patch };
+        tx.set(to, { ...moved, [TTL_FIELD]: ttl(moved.expiresAt) });
+        return moved;
       });
     },
     async claim(id) {
