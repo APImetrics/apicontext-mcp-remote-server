@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { isClientIdMetadataUrl } from "./cimd";
+import { randomToken } from "./crypto";
 
 /**
  * The two things that stop a login being started by one party and finished by
@@ -12,9 +13,10 @@ import { isClientIdMetadataUrl } from "./cimd";
  *   whoever registered the client. The page names the client and, above all,
  *   where the user will be sent, and nothing goes to Auth0 until they agree.
  *
- * - The browser binding. /authorize sets a random cookie, and the pending login
- *   remembers its hash; the consent decision and Auth0's return to /callback
- *   must come from the browser that holds it. A login someone started in their
+ * - The browser binding. /authorize sets a random cookie, one per login, and
+ *   the pending login remembers its name and the hash of its value; the
+ *   consent decision and Auth0's return to /callback must come from the
+ *   browser that holds it. A login someone started in their
  *   own browser cannot be finished in someone else's.
  */
 
@@ -23,14 +25,23 @@ export const PENDING_LOGIN_TTL_S = 10 * 60;
 
 const COOKIE_BASE = "mcp_login";
 
-/** The binding cookie's name: with the __Host- prefix when the server is served over HTTPS (it must be Secure then). */
-function cookieName(secure: boolean): string {
-  return secure ? `__Host-${COOKIE_BASE}` : COOKIE_BASE;
+/**
+ * The binding cookie's name for one login. Every login has a cookie of its own, so logins started side by side in
+ * one browser, even at the same instant, never overwrite each other's. `__Host-` prefixed when the server is served
+ * over HTTPS (the cookie must be Secure then), so a sibling domain cannot plant one.
+ */
+function cookieName(bindingKey: string, secure: boolean): string {
+  return `${secure ? "__Host-" : ""}${COOKIE_BASE}_${bindingKey}`;
 }
 
-/** This browser's binding value, if it sent one that looks like ours. */
-export function readBinding(req: Request, secure: boolean): string | undefined {
-  const name = cookieName(secure);
+/** A new login's binding: the cookie's random value, and the random key that names the cookie. */
+export function newBinding(): { value: string; key: string } {
+  return { value: randomToken(), key: randomToken(12) };
+}
+
+/** The value of the binding cookie for login `bindingKey`, if this browser sent one that looks like ours. */
+export function readBinding(req: Request, bindingKey: string, secure: boolean): string | undefined {
+  const name = cookieName(bindingKey, secure);
   for (const part of (req.headers.cookie ?? "").split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
@@ -41,11 +52,12 @@ export function readBinding(req: Request, secure: boolean): string | undefined {
 }
 
 /**
- * Set (or refresh) the binding cookie. HttpOnly, and SameSite=Lax: sent on the top-level redirect back from Auth0,
- * but not on a cross-site form post, so another site cannot submit the consent form for the user.
+ * Set a login's binding cookie. HttpOnly, and SameSite=Lax: sent on the top-level redirect back from Auth0, but not
+ * on a cross-site form post, so another site cannot submit the consent form for the user. It lasts as long as the
+ * pending login.
  */
-export function setBinding(res: Response, value: string, secure: boolean): void {
-  const attrs = [`${cookieName(secure)}=${value}`, "Path=/", "HttpOnly", "SameSite=Lax", `Max-Age=${PENDING_LOGIN_TTL_S}`];
+export function setBinding(res: Response, binding: { value: string; key: string }, secure: boolean): void {
+  const attrs = [`${cookieName(binding.key, secure)}=${binding.value}`, "Path=/", "HttpOnly", "SameSite=Lax", `Max-Age=${PENDING_LOGIN_TTL_S}`];
   if (secure) attrs.push("Secure");
   res.append("set-cookie", attrs.join("; "));
 }

@@ -308,10 +308,12 @@ token of the grant that opened it. Sessions on the same grant share one set of A
 time, and the rotated refresh token is saved before the tool call that triggered the refresh completes.
 
 Before anything goes to Auth0, `/authorize` shows a consent page of the server's own naming the client and the host
-the user will be sent back to, and the login is bound to that browser by an HttpOnly, SameSite=Lax cookie (`__Host-`
-prefixed): the consent answer and Auth0's return to `/callback` are refused from any other browser
-(`src/auth/consent.ts`). Without the page, anyone could register a client with their own redirect URI and send a
-signed-in user a link that hands the attacker that user's access.
+the user will be sent back to, and binds the login to that browser with a cookie of its own (HttpOnly, SameSite=Lax,
+`__Host-` prefixed): the consent answer and Auth0's return to `/callback` are refused from any other browser
+(`src/auth/consent.ts`). The answer and the callback each consume the pending login atomically, so a cancelled or
+finished login cannot be revived, and of an Allow and a Cancel sent together exactly one counts. Without the page,
+anyone could register a client with their own redirect URI and send a signed-in user a link that hands the attacker
+that user's access.
 
 ### Hosting on Google Cloud Run
 

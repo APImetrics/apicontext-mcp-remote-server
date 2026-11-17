@@ -34,7 +34,7 @@ export function authRouter(provider: ApimOAuthProvider): Router {
       return;
     }
     try {
-      res.redirect(302, await provider.decideConsent(login, provider.bindingFrom(req), decision === "allow"));
+      res.redirect(302, await provider.decideConsent(login, req, decision === "allow"));
     } catch (e) {
       if (e instanceof LoginError) {
         res.status(400).type("text").send(e.message);
@@ -56,7 +56,7 @@ export function authRouter(provider: ApimOAuthProvider): Router {
       return;
     }
     try {
-      res.redirect(302, await provider.completeLogin(q.state, q.code, provider.bindingFrom(req)));
+      res.redirect(302, await provider.completeLogin(q.state, q.code, req));
     } catch (e) {
       if (e instanceof LoginError) {
         res.status(400).type("text").send(e.message);

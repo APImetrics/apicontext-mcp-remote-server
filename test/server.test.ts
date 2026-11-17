@@ -214,7 +214,7 @@ describe("OAuth 2.1 authorization server", () => {
     expect(auth0Url.searchParams.get("redirect_uri")).toBe("http://localhost/callback");
     expect(auth0Url.searchParams.get("audience")).toBe("https://api.example");
     const state = auth0Url.searchParams.get("state")!;
-    expect(state).toBe(loginId);
+    expect(state).not.toBe(loginId); // the approved login is kept under a new id
 
     const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie } });
     expect(back.status).toBe(302);
@@ -258,6 +258,15 @@ describe("OAuth 2.1 authorization server", () => {
 
   describe("consent and the browser a login belongs to", () => {
     const challenge = b64url(createHash("sha256").update("c".repeat(48)).digest());
+    const callback = (state: string, cookie?: string) =>
+      fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: cookie ? { cookie } : {} });
+    /** Open /authorize and agree, in one browser; returns the state Auth0 will send back and that browser's cookie. */
+    const approve = async (): Promise<{ loginId: string; state: string; cookie: string }> => {
+      const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
+      const toAuth0 = await consent(loginId, "allow", cookie);
+      expect(toAuth0.status).toBe(302);
+      return { loginId, state: new URL(toAuth0.headers.get("location")!).searchParams.get("state")!, cookie };
+    };
 
     it("asks on an unframeable page that names the client, escaped, and where the user will be sent", async () => {
       const reg = await fetch(`${base}/register`, {
@@ -273,7 +282,7 @@ describe("OAuth 2.1 authorization server", () => {
       expect(page.headers.get("cache-control")).toBe("no-store");
       // no-referrer would make browsers post the form with `Origin: null`, which /consent refuses.
       expect(page.headers.get("referrer-policy")).toBe("same-origin");
-      expect(page.headers.get("set-cookie")).toMatch(/^mcp_login=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
+      expect(page.headers.get("set-cookie")).toMatch(/^mcp_login_[\w-]{16}=[\w-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=600$/);
       expect(html).not.toContain("<script>");
       expect(html).toContain("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;");
       expect(html).toContain("attacker.example");
@@ -283,39 +292,44 @@ describe("OAuth 2.1 authorization server", () => {
     it("does not finish a login nobody consented to, even in the browser that started it", async () => {
       const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
       const calls = auth0Calls.length;
-      const back = await fetch(`${base}/callback?code=auth0-code&state=${loginId}`, { ...noRedirect, headers: { cookie } });
+      const back = await callback(loginId, cookie);
       expect(back.status).toBe(400);
       expect(await back.text()).toContain("not approved");
       expect(auth0Calls.length).toBe(calls);
     });
 
-    it("refuses Auth0's return in a browser other than the one that started and approved the login", async () => {
-      // The attacker opens /authorize and approves in their own browser, then sends the Auth0 link to the victim.
-      const attacker = await openAuthorize(authorizeUrl(clientId, challenge));
-      const state = new URL((await consent(attacker.loginId, "allow", attacker.cookie)).headers.get("location")!).searchParams.get("state")!;
-      const victim = cookieOf(await fetch(authorizeUrl(clientId, challenge), noRedirect));
-      const calls = auth0Calls.length;
-      for (const cookie of [undefined, victim]) {
-        const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: cookie ? { cookie } : {} });
+    // The attacker opens /authorize and approves in their own browser, then sends the Auth0 link to the victim. Each
+    // case gets a login of its own, so every refusal is of a live login rather than one an earlier case used up.
+    const victims: [string, (attackerCookie: string) => Promise<string | undefined>][] = [
+      ["no cookie at all", async () => undefined],
+      ["a binding cookie of a login of their own", async () => cookieOf(await fetch(authorizeUrl(clientId, challenge), noRedirect))],
+      ["a cookie of the same name with another value", async (attackerCookie) => `${attackerCookie.split("=")[0]}=${"A".repeat(43)}`],
+    ];
+    for (const [what, victimCookie] of victims) {
+      it(`refuses Auth0's return to a browser holding ${what}, and the login is then spent`, async () => {
+        const attacker = await approve();
+        const cookie = await victimCookie(attacker.cookie);
+        const calls = auth0Calls.length;
+        const back = await callback(attacker.state, cookie);
         expect(back.status).toBe(400);
-      }
-      expect(auth0Calls.length).toBe(calls); // the victim's Auth0 code was never exchanged
-      // The failed attempt used the login up: not even the browser that started it can finish it now.
-      const late = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie: attacker.cookie } });
-      expect(await late.text()).toContain("expired");
-    });
+        expect(await back.text()).toContain("different browser");
+        expect(auth0Calls.length).toBe(calls); // the victim's Auth0 code was never exchanged
+        // Not even the browser that started it can finish it now.
+        expect(await (await callback(attacker.state, attacker.cookie)).text()).toContain("expired");
+      });
+    }
 
-    it("refuses a consent answer from another browser or another site", async () => {
+    it("refuses a consent answer from another browser or another site, without spending the login", async () => {
       const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
       expect((await consent(loginId, "allow")).status).toBe(400);
-      expect((await consent(loginId, "allow", "mcp_login=" + "A".repeat(43))).status).toBe(400);
+      expect((await consent(loginId, "allow", `${cookie.split("=")[0]}=${"A".repeat(43)}`)).status).toBe(400);
       expect((await consent(loginId, "allow", cookie, { origin: "https://evil.example" })).status).toBe(403);
       expect((await consent(loginId, "maybe", cookie)).status).toBe(400);
       // Still answerable by its own browser.
       expect((await consent(loginId, "allow", cookie, { origin: "http://localhost" } /* MCP_SERVER_HOST */)).status).toBe(302);
     });
 
-    it("sends the user back to the client with access_denied when they cancel, and forgets the login", async () => {
+    it("sends the user back to the client with access_denied when they cancel, and the login cannot then be approved", async () => {
       const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge, "http://localhost:9999/cb", { state: "s1" }));
       const denied = await consent(loginId, "deny", cookie);
       expect(denied.status).toBe(302);
@@ -327,13 +341,42 @@ describe("OAuth 2.1 authorization server", () => {
       expect((await consent(loginId, "allow", cookie)).status).toBe(400);
     });
 
-    it("lets two logins started side by side in one browser both finish", async () => {
-      const first = await openAuthorize(authorizeUrl(clientId, challenge));
-      const second = await openAuthorize(authorizeUrl(clientId, challenge), first.cookie);
-      expect(second.cookie).toBe(first.cookie);
+    it("counts exactly one of an Allow and a Cancel sent together", async () => {
+      for (let i = 0; i < 5; i++) {
+        const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
+        const [allow, deny] = await Promise.all([consent(loginId, "allow", cookie), consent(loginId, "deny", cookie)]);
+        const won = [allow, deny].filter((r) => r.status === 302);
+        expect(won).toHaveLength(1);
+        const toAuth0 = won[0].headers.get("location")!.startsWith("https://qc-auth.example/");
+        // If Allow won, the login finishes once; if Cancel won, there is nothing to finish.
+        if (toAuth0) {
+          const state = new URL(won[0].headers.get("location")!).searchParams.get("state")!;
+          expect((await callback(state, cookie)).status).toBe(302);
+        } else {
+          expect((await consent(loginId, "allow", cookie)).status).toBe(400);
+        }
+      }
+    });
+
+    it("sends a repeated Allow to the same place, and a finished login cannot be revived by another", async () => {
+      const { loginId, state, cookie } = await approve();
+      const again = await consent(loginId, "allow", cookie);
+      expect(new URL(again.headers.get("location")!).searchParams.get("state")).toBe(state);
+      // An Allow racing the callback either finds the approved login or nothing; it never writes one back.
+      const [late, back] = await Promise.all([consent(loginId, "allow", cookie), callback(state, cookie)]);
+      expect(back.status).toBe(302);
+      expect([302, 400]).toContain(late.status);
+      expect((await consent(loginId, "allow", cookie)).status).toBe(400);
+      expect(await (await callback(state, cookie)).text()).toContain("expired");
+    });
+
+    it("lets two logins started at the same moment in one browser, before it has any cookie, both finish", async () => {
+      const [first, second] = await Promise.all([openAuthorize(authorizeUrl(clientId, challenge)), openAuthorize(authorizeUrl(clientId, challenge))]);
+      expect(second.cookie.split("=")[0]).not.toBe(first.cookie.split("=")[0]);
+      const jar = `${first.cookie}; ${second.cookie}`; // the browser now holds both
       for (const { loginId } of [first, second]) {
-        const state = new URL((await consent(loginId, "allow", first.cookie)).headers.get("location")!).searchParams.get("state")!;
-        const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie: first.cookie } });
+        const state = new URL((await consent(loginId, "allow", jar)).headers.get("location")!).searchParams.get("state")!;
+        const back = await callback(state, jar);
         expect(back.status).toBe(302);
         expect(new URL(back.headers.get("location")!).searchParams.get("code")).toBeTruthy();
       }
