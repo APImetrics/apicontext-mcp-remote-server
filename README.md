@@ -102,7 +102,7 @@ handled the failure. Error codes: `PROJECT_NOT_SELECTED`, `INVALID_INPUT`,
   | Tool | Kind | What it does |
   |---|---|---|
   | `recent_failures` | read | **start here in an incident** — FAIL/WARNING results in a window grouped by monitor: counts, locations, HTTP codes, sample result ids (default last 60 min) |
-  | `result_detail` | read | evidence for one result: category, HTTP code, timing breakdown, location, bounded messages — never bodies/headers |
+  | `result_detail` | read | evidence for one result: category, HTTP code, timing breakdown, location, source/destination IPs, bounded messages and connection log, and the stage a no-response failure stopped at — never bodies/headers/certificates |
   | `find_monitoring_resources` | read | name/URL/tag/type/ids → ids with schedule and workflow membership; at least one filter required |
   | `project_inventory` | read | paginated monitors, workflows, schedules, agents + `summary` counts |
   | `brand_market_monitoring_setup` | read | `configurationPlan` — an action manifest (see below). **A plan, not configuration.** |
