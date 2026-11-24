@@ -15,8 +15,8 @@ TF_VAR_auth0_client_secret='…' terraform apply   # the secret of that environm
 ```
 
 Before the first apply with the apicontext.com domains (DS-6404):
-- Fill in the `TODO` placeholders in `environments.tf` (the plan stops until they are), and for QC remove the old
-  Worker's custom domain on `mcp-qc.apicontext.com` if it still has one (Things to know).
+- QC only: remove the old Worker's route or custom domain on `mcp-qc.apicontext.com`, and its proxied `AAAA 100::`
+  record, in the Cloudflare dashboard (Things to know); otherwise the new A record would sit beside it.
 - Prod only: that apply points `mcp.apicontext.com` away from `cname.getgram.ai`, retiring the prototype there, so get
   Mayur's and Jamie's sign-off first. Add `https://mcp.apicontext.com/callback` to `auth0.mcp.allowed_callback_urls`
   in `../APIm/infrastructure/conf/prod-2025-10/config.yml` and apply its `auth0` plan first too, or sign-ins on that
@@ -143,10 +143,10 @@ removed.
   The canonical domain's certificate (`google_compute_managed_ssl_certificate.mcp`) is never touched: a managed
   certificate's domains cannot change in place, and a replacement serves nothing until it is issued again. Every
   other domain has its own (`…alias["<zone>"]`), and the HTTPS proxy carries them all, canonical first.
-- **The old Worker may still own `mcp-qc.apicontext.com`**, as its Cloudflare custom domain (the name answers through
-  Cloudflare's proxy). Cloudflare will not let an A record be added for, or Terraform adopt, a name a Worker custom
-  domain owns: remove the custom domain in the dashboard before QC's apply, and drop the name from QC's
-  `dns_record_import_ids` so Terraform creates the record. If the name has an ordinary record instead, put its id there.
+- **The old Worker still owns `mcp-qc.apicontext.com`**: its only record is the proxied `AAAA 100::` placeholder
+  Cloudflare keeps for a Worker route or custom domain, which Terraform cannot adopt. Remove the Worker's route or
+  custom domain, and that record, in the dashboard before QC's apply; the name is not in QC's `dns_record_import_ids`,
+  so Terraform then creates the A record.
 - **Timeouts.** The service's request timeout is 3600 s, Cloud Run's maximum, because streamable HTTP MCP holds a
   response open for a tool call or an event stream. The backend service keeps its default timeout.
 - **The images repository** `cloud-run-source-deploy` (where `gcloud run deploy --source` pushes) already exists in
@@ -176,7 +176,7 @@ removed.
   environment's `dns_record_import_ids` (by domain), and the `import` block in `dns.tf` adopts them rather than adding a
   second record; one already in the state is left alone. Prod's `mcp.apicontext.com` is adopted as the CNAME it was
   (to `cname.getgram.ai`, the old prototype) and becomes the A record on the same apply; the plan shows whether
-  Cloudflare changes the type in place or replaces the record. While any zone or record id in `environments.tf` is still a `TODO` placeholder, the plan stops.
+  Cloudflare changes the type in place or replaces the record.
 - **The Auth0 applications** are managed in `../APIm/infrastructure/auth0` (`mcp.tf`, settings in each environment's
   `conf/<env>/config.yml`); only their client IDs are copied here.
 - **Not covered:** creating the project.
