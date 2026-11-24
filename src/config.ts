@@ -67,12 +67,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /**
- * How a host is matched: lower case, without a trailing dot, and without port 80 or 443 (behind the load balancer the
- * scheme the client used is not known, so either default port means "no port"). The server picks the origin for a
- * request by comparing this for its Host header with this for each origin (src/server.ts).
+ * How a host is matched: lower case, and without port 80 or 443 (behind the load balancer the scheme the client used
+ * is not known, so either default port means "no port"). The server picks the origin for a request by comparing this
+ * for its Host header with this for each origin (src/server.ts). A trailing dot is not removed: a name spelled with
+ * one would be refused later anyway (the consent form's Origin, the RFC 8707 resource), so it is refused up front.
  */
 export function hostKey(u: URL): string {
-  const hostname = u.hostname.replace(/\.$/, "");
+  const hostname = u.hostname;
   return u.port === "" || u.port === "80" || u.port === "443" ? hostname : `${hostname}:${u.port}`;
 }
 

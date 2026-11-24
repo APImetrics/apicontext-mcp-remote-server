@@ -72,6 +72,13 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     "/register": limiter(60 * 60 * 1000, 20, "client registration requests"),
     "/revoke": limiter(15 * 60 * 1000, 50, "token revocation requests"),
   };
+  // The SDK's handlers for these three answer browsers from any origin (cors() with its defaults), but behind their own
+  // limiter. Ours runs first, so a 429 would leave without that header and a browser client would see a CORS failure
+  // rather than the OAuth error: give it the same header first. (Preflights go on to the SDK's cors(), which answers them.)
+  const corsBeforeLimit = (_req: Request, res: Response, next: () => void): void => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    next();
+  };
   // The same allowance per address as /authorize, whose page this form is (src/auth/handler.ts).
   const consentLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false });
 
@@ -90,9 +97,9 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
       client_id_metadata_document_supported: true,
     };
     r.use("/authorize", limits["/authorize"], authorizationHandler({ provider, rateLimit: false }));
-    r.use("/token", limits["/token"], tokenHandler({ provider, rateLimit: false }));
-    r.use("/register", limits["/register"], clientRegistrationHandler({ clientsStore: provider.clientsStore, rateLimit: false }));
-    r.use("/revoke", limits["/revoke"], revocationHandler({ provider, rateLimit: false }));
+    r.use("/token", corsBeforeLimit, limits["/token"], tokenHandler({ provider, rateLimit: false }));
+    r.use("/register", corsBeforeLimit, limits["/register"], clientRegistrationHandler({ clientsStore: provider.clientsStore, rateLimit: false }));
+    r.use("/revoke", corsBeforeLimit, limits["/revoke"], revocationHandler({ provider, rateLimit: false }));
     r.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: mcpUrl, resourceName: "APIcontext MCP", serviceDocumentationUrl }));
     r.use(authRouter(provider, consentLimit));
 

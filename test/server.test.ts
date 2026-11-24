@@ -661,9 +661,10 @@ describe("more than one host", () => {
     }
     expect((await withHost("/mcp", "mcp.evil.example")).status).toBe(421);
     expect(await withHost("/healthz", "mcp.evil.example")).toEqual({ status: 200, body: "ok" });
-    // The same host written as a fully qualified name, or with a default port, is the same host.
+    // Case does not matter; a trailing dot does (the consent form and the resource would not match it later).
     const port = new URL(base).port;
-    expect((await withHost("/.well-known/oauth-authorization-server", `LOCALHOST.:${port}`)).status).toBe(200);
+    expect((await withHost("/.well-known/oauth-authorization-server", `LOCALHOST:${port}`)).status).toBe(200);
+    expect((await withHost("/.well-known/oauth-authorization-server", `localhost.:${port}`)).status).toBe(421);
   });
 
   it("counts a client's requests on every origin against one rate limit", async () => {
@@ -680,6 +681,14 @@ describe("more than one host", () => {
       });
     const first = await register(new URL(base).host);
     expect(await register(new URL(alt).host)).toBe(first - 1);
+  });
+
+  it("gives a rate-limited answer the CORS header a browser client needs to read it", async () => {
+    let last: Response | undefined;
+    // /revoke allows 50 per address in 15 minutes; nothing later in this file revokes.
+    for (let i = 0; i < 60 && last?.status !== 429; i++) last = await fetch(`${base}/revoke`, { method: "POST", headers: { origin: "https://app.example" } });
+    expect(last!.status).toBe(429);
+    expect(last!.headers.get("access-control-allow-origin")).toBe("*");
   });
 
   it("runs a whole login on the second origin, bound to it", async () => {
@@ -719,7 +728,13 @@ describe("more than one host", () => {
     expect((await json(crossRefresh)).error).toBe("invalid_grant");
     const refreshed = await refreshWith(clientId, tokens.refresh_token, alt);
     expect(refreshed.status).toBe(200);
-    expect((await mcpPost(alt, (await json(refreshed)).access_token, INITIALIZE)).status).toBe(200);
+    const successor = await json(refreshed);
+    expect((await mcpPost(alt, successor.access_token, INITIALIZE)).status).toBe(200);
+
+    // A replay of the spent refresh token is a replay on any origin: it revokes the grant, successors included.
+    expect((await refreshWith(clientId, tokens.refresh_token, base)).status).toBe(400);
+    expect((await mcpPost(alt, successor.access_token, INITIALIZE)).status).toBe(401);
+    expect((await refreshWith(clientId, successor.refresh_token, alt)).status).toBe(400);
   });
 
   it("refuses the other origin as the resource", async () => {

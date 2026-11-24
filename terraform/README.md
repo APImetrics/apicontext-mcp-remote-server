@@ -14,6 +14,14 @@ export TF_VAR_cloudflare_api_token='…'           # Zone → DNS → Edit on ap
 TF_VAR_auth0_client_secret='…' terraform apply   # the secret of that environment's Auth0 app
 ```
 
+Before the first apply with the apicontext.com domains (DS-6404):
+- Fill in the `TODO` placeholders in `environments.tf` (the plan stops until they are), and for QC remove the old
+  Worker's custom domain on `mcp-qc.apicontext.com` if it still has one (Things to know).
+- Prod only: that apply points `mcp.apicontext.com` away from `cname.getgram.ai`, retiring the prototype there, so get
+  Mayur's and Jamie's sign-off first. Add `https://mcp.apicontext.com/callback` to `auth0.mcp.allowed_callback_urls`
+  in `../APIm/infrastructure/conf/prod-2025-10/config.yml` and apply its `auth0` plan first too, or sign-ins on that
+  name fail at Auth0. (QC's Auth0 app already allows `https://mcp-qc.apicontext.com/callback`.)
+
 ## Environments (workspaces)
 One Terraform workspace per environment, as in `APIm/infrastructure`. `environments.tf` maps the workspace name to
 its settings; any other workspace, including `default`, stops the plan.

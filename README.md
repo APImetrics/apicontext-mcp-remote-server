@@ -336,7 +336,7 @@ Each environment is a Terraform workspace (`qc`, `prod`); its project, region, d
 cd terraform && terraform init
 terraform workspace select qc    # or prod
 export TF_VAR_cloudflare_api_token='…'   # Zone → DNS → Edit on apimetrics.io and apicontext.com (the A records)
-TF_VAR_auth0_client_secret='…' terraform apply
+TF_VAR_auth0_client_secret='…' terraform apply   # first: the apicontext.com prerequisites in terraform/README.md
 
 # Each release (typecheck and tests first; nothing is released if one fails)
 ./deploy.sh --check              # what would be released, and to where
