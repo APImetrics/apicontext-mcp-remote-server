@@ -1,16 +1,19 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Server } from "node:http";
+import { createServer, request as httpRequest, type Server } from "node:http";
 import { createHash } from "node:crypto";
 import { createApp } from "../src/server";
 import { createMemoryStore } from "../src/store/memory";
 import type { Store } from "../src/store/types";
 import type { Config } from "../src/config";
+import { hashToken } from "../src/auth/crypto";
 
 /**
  * Drives the real Express app over HTTP: dynamic client registration, the
  * consent page and its browser binding, the redirect to Auth0, the callback (Auth0 faked at the fetch
  * boundary), the PKCE token exchange, refresh-token rotation, and an MCP
- * session on /mcp with the issued bearer token.
+ * session on /mcp with the issued bearer token. The server answers on two
+ * origins, `base` (canonical) and `alt`, as prod answers on mcp.apimetrics.io
+ * and mcp.apicontext.com; most tests use `base`, "more than one host" both.
  *
  * The store is the memory store with a few milliseconds added to every call,
  * so that concurrent requests interleave at the store the way they do against
@@ -18,20 +21,23 @@ import type { Config } from "../src/config";
  */
 const realFetch = globalThis.fetch;
 let server: Server;
+/** The canonical origin (MCP_SERVER_HOST), http://localhost:<port>. */
 let base: string;
+/** The second origin on the same server, http://127.0.0.1:<port>. */
+let alt: string;
+let store: Store;
 const config = {
   AUTH0_DOMAIN: "qc-auth.example",
   AUTH0_CLIENT_ID: "cid",
   AUTH0_CLIENT_SECRET: "csecret",
   AUTH0_AUDIENCE: "https://api.example",
   API_BASE_URL: "https://api.example",
-  MCP_SERVER_HOST: "http://localhost",
   GRANT_ENCRYPTION_KEY: "ab".repeat(32),
   port: 0,
   store: "memory",
   firestoreDatabase: "(default)",
   trustProxyHops: 0,
-} satisfies Omit<Config, "MCP_SERVER_HOST"> & { MCP_SERVER_HOST: string };
+} satisfies Omit<Config, "MCP_SERVER_HOST" | "serverOrigins">;
 
 const auth0Calls: URLSearchParams[] = [];
 const CIMD_CLIENT_ID = "https://doc.example/mcp-client.json";
@@ -71,9 +77,13 @@ beforeAll(async () => {
         body: JSON.stringify({ client_id: CIMD_CLIENT_ID, client_name: "Doc client", redirect_uris: ["https://doc.example/cb"] }),
       }),
     };
-    server = createApp({ ...config, MCP_SERVER_HOST: "http://localhost" }, withLatency(createMemoryStore()), { cimd }).listen(0, () => {
+    // The origins include the port, so the server is listening before the app that names them exists.
+    server = createServer().listen(0, () => {
       const port = (server.address() as { port: number }).port;
       base = `http://localhost:${port}`;
+      alt = `http://127.0.0.1:${port}`;
+      store = createMemoryStore();
+      server.on("request", createApp({ ...config, MCP_SERVER_HOST: base, serverOrigins: [base, alt] }, withLatency(store), { cimd }));
       resolve();
     });
   });
@@ -117,38 +127,38 @@ async function openAuthorize(authorize: URL, cookie?: string): Promise<{ page: R
 }
 
 /** Answer the consent page. */
-const consent = (loginId: string, decision: string, cookie?: string, headers: Record<string, string> = {}) =>
-  fetch(`${base}/consent`, {
+const consent = (loginId: string, decision: string, cookie?: string, headers: Record<string, string> = {}, at = base) =>
+  fetch(`${at}/consent`, {
     ...noRedirect,
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded", ...(cookie ? { cookie } : {}), ...headers },
     body: new URLSearchParams({ login: loginId, decision }),
   });
 
-const authorizeUrl = (clientId: string, challenge: string, redirectUri = "http://localhost:9999/cb", extra: Record<string, string> = {}): URL => {
-  const u = new URL(`${base}/authorize`);
+const authorizeUrl = (clientId: string, challenge: string, redirectUri = "http://localhost:9999/cb", extra: Record<string, string> = {}, at = base): URL => {
+  const u = new URL(`${at}/authorize`);
   u.search = new URLSearchParams({ response_type: "code", client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge, code_challenge_method: "S256", ...extra }).toString();
   return u;
 };
 
 /** Run the login for a registered public client, consenting, in one browser; returns what the token endpoint needs. */
-async function login(clientId: string, redirectUri = "http://localhost:9999/cb"): Promise<{ code: string; verifier: string }> {
+async function login(clientId: string, redirectUri = "http://localhost:9999/cb", at = base): Promise<{ code: string; verifier: string }> {
   const verifier = b64url(Buffer.from(`${Math.random()}`.repeat(4)));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
-  const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge, redirectUri));
-  const state = new URL((await consent(loginId, "allow", cookie)).headers.get("location")!).searchParams.get("state")!;
-  const back = await fetch(`${base}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie } });
+  const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge, redirectUri, {}, at));
+  const state = new URL((await consent(loginId, "allow", cookie, {}, at)).headers.get("location")!).searchParams.get("state")!;
+  const back = await fetch(`${at}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie } });
   return { code: new URL(back.headers.get("location")!).searchParams.get("code")!, verifier };
 }
 
-const exchange = (clientId: string, code: string, verifier: string, redirectUri = "http://localhost:9999/cb") =>
-  fetch(`${base}/token`, {
+const exchange = (clientId: string, code: string, verifier: string, redirectUri = "http://localhost:9999/cb", at = base) =>
+  fetch(`${at}/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: redirectUri }),
   });
-const refreshWith = (clientId: string, token: string) =>
-  fetch(`${base}/token`, {
+const refreshWith = (clientId: string, token: string, at = base) =>
+  fetch(`${at}/token`, {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "refresh_token", client_id: clientId, refresh_token: token }),
@@ -163,16 +173,16 @@ describe("OAuth 2.1 authorization server", () => {
   it("publishes authorization-server and protected-resource metadata", async () => {
     const as = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
     expect(as).toMatchObject({
-      issuer: "http://localhost/",
-      authorization_endpoint: "http://localhost/authorize",
-      token_endpoint: "http://localhost/token",
-      registration_endpoint: "http://localhost/register",
-      revocation_endpoint: "http://localhost/revoke",
+      issuer: `${base}/`,
+      authorization_endpoint: `${base}/authorize`,
+      token_endpoint: `${base}/token`,
+      registration_endpoint: `${base}/register`,
+      revocation_endpoint: `${base}/revoke`,
       code_challenge_methods_supported: ["S256"],
       client_id_metadata_document_supported: true,
     });
     const rs = await json(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`));
-    expect(rs).toMatchObject({ resource: "http://localhost/mcp", authorization_servers: ["http://localhost/"] });
+    expect(rs).toMatchObject({ resource: `${base}/mcp`, authorization_servers: [`${base}/`] });
   });
 
   it("serves the connector icon as PNG, also as the favicon, and redirects its old address", async () => {
@@ -203,7 +213,7 @@ describe("OAuth 2.1 authorization server", () => {
   it("runs the login through Auth0 and issues tokens with PKCE", async () => {
     const verifier = b64url(Buffer.from("v".repeat(48)));
     const challenge = b64url(createHash("sha256").update(verifier).digest());
-    const authorize = authorizeUrl(clientId, challenge, "http://localhost:9999/cb", { state: "client-state", resource: "http://localhost/mcp" });
+    const authorize = authorizeUrl(clientId, challenge, "http://localhost:9999/cb", { state: "client-state", resource: `${base}/mcp` });
 
     // /authorize asks first, on a page of ours; nothing has gone to Auth0 yet.
     const { loginId, cookie } = await openAuthorize(authorize);
@@ -211,7 +221,7 @@ describe("OAuth 2.1 authorization server", () => {
     expect(toAuth0.status).toBe(302);
     const auth0Url = new URL(toAuth0.headers.get("location")!);
     expect(auth0Url.origin).toBe("https://qc-auth.example");
-    expect(auth0Url.searchParams.get("redirect_uri")).toBe("http://localhost/callback");
+    expect(auth0Url.searchParams.get("redirect_uri")).toBe(`${base}/callback`);
     expect(auth0Url.searchParams.get("audience")).toBe("https://api.example");
     const state = auth0Url.searchParams.get("state")!;
     expect(state).not.toBe(loginId); // the approved login is kept under a new id
@@ -239,7 +249,7 @@ describe("OAuth 2.1 authorization server", () => {
     const tokenRes = await fetch(`${base}/token`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: "http://localhost:9999/cb", resource: "http://localhost/mcp" }),
+      body: new URLSearchParams({ grant_type: "authorization_code", client_id: clientId, code, code_verifier: verifier, redirect_uri: "http://localhost:9999/cb", resource: `${base}/mcp` }),
     });
     expect(tokenRes.status).toBe(200);
     const tokens = await json(tokenRes);
@@ -328,7 +338,7 @@ describe("OAuth 2.1 authorization server", () => {
       expect((await consent(loginId, "allow", cookie, { origin: "https://evil.example" })).status).toBe(403);
       expect((await consent(loginId, "maybe", cookie)).status).toBe(400);
       // Still answerable by its own browser.
-      expect((await consent(loginId, "allow", cookie, { origin: "http://localhost" } /* MCP_SERVER_HOST */)).status).toBe(302);
+      expect((await consent(loginId, "allow", cookie, { origin: base })).status).toBe(302);
     });
 
     it("sends the user back to the client with access_denied when they cancel, and the login cannot then be approved", async () => {
@@ -483,7 +493,7 @@ describe("OAuth 2.1 authorization server", () => {
 
     const unauth = await init("nope", initialize);
     expect(unauth.status).toBe(401);
-    expect(unauth.headers.get("www-authenticate")).toContain("resource_metadata=\"http://localhost/.well-known/oauth-protected-resource/mcp\"");
+    expect(unauth.headers.get("www-authenticate")).toContain(`resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"`);
 
     const first = await init(accessToken, initialize);
     expect(first.status).toBe(200);
@@ -495,7 +505,7 @@ describe("OAuth 2.1 authorization server", () => {
         ? JSON.parse(firstText.split("\n").find((l) => l.startsWith("data:"))!.slice(5))
         : JSON.parse(firstText)
     ).result;
-    expect(initResult.serverInfo.icons).toEqual([{ src: "http://localhost/icon.png", mimeType: "image/png", sizes: ["400x400"] }]);
+    expect(initResult.serverInfo.icons).toEqual([{ src: `${base}/icon.png`, mimeType: "image/png", sizes: ["400x400"] }]);
     const call = (id: number, name: string, args: Record<string, unknown> = {}) =>
       init(accessToken, { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } }, sessionId).then(parseResult);
 
@@ -601,3 +611,134 @@ async function parseResult(res: Response): Promise<any> {
     return content;
   }
 }
+
+/** POST a JSON-RPC message to /mcp on `at` with a bearer token. */
+const mcpPost = (at: string, token: string, body: unknown) =>
+  fetch(`${at}/mcp`, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+const INITIALIZE = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+const initResult = async (res: Response): Promise<any> => {
+  const text = await res.text();
+  const line = res.headers.get("content-type")?.includes("text/event-stream") ? text.split("\n").find((l) => l.startsWith("data:"))!.slice(5) : text;
+  return JSON.parse(line).result;
+};
+
+/** A request with any Host header (fetch will not send one that differs from the URL). */
+const withHost = (path: string, host: string): Promise<{ status: number; body: string }> =>
+  new Promise((resolve, reject) => {
+    const req = httpRequest(`${base}${path}`, { headers: { host } }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode!, body }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+
+describe("more than one host", () => {
+  let clientId: string;
+
+  it("publishes each origin's own metadata, with no redirect between them", async () => {
+    for (const at of [base, alt]) {
+      const as = await fetch(`${at}/.well-known/oauth-authorization-server`, noRedirect);
+      expect(as.status).toBe(200);
+      expect(await json(as)).toMatchObject({ issuer: `${at}/`, authorization_endpoint: `${at}/authorize`, token_endpoint: `${at}/token`, registration_endpoint: `${at}/register` });
+      const rs = await json(await fetch(`${at}/.well-known/oauth-protected-resource/mcp`, noRedirect));
+      expect(rs).toMatchObject({ resource: `${at}/mcp`, authorization_servers: [`${at}/`] });
+      const unauth = await mcpPost(at, "nope", INITIALIZE);
+      expect(unauth.headers.get("www-authenticate")).toContain(`resource_metadata="${at}/.well-known/oauth-protected-resource/mcp"`);
+    }
+  });
+
+  it("refuses a host it does not serve, and answers /healthz on any", async () => {
+    for (const host of ["mcp.evil.example", "localhost:1", "user@localhost", "localhost.:1"]) {
+      const res = await withHost("/.well-known/oauth-authorization-server", host);
+      expect(res.status, host).toBe(421);
+      expect(res.body).not.toContain("issuer");
+    }
+    expect((await withHost("/mcp", "mcp.evil.example")).status).toBe(421);
+    expect(await withHost("/healthz", "mcp.evil.example")).toEqual({ status: 200, body: "ok" });
+  });
+
+  it("runs a whole login on the second origin, bound to it", async () => {
+    const reg = await fetch(`${alt}/register`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ redirect_uris: ["http://localhost:9999/cb"], token_endpoint_auth_method: "none", client_name: "alt" }),
+    });
+    expect(reg.status).toBe(201);
+    clientId = (await json(reg)).client_id;
+
+    // Auth0 sends the user back to the origin the login started on.
+    const challenge = b64url(createHash("sha256").update("a".repeat(48)).digest());
+    const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge, undefined, { resource: `${alt}/mcp` }, alt));
+    const toAuth0 = new URL((await consent(loginId, "allow", cookie, {}, alt)).headers.get("location")!);
+    expect(toAuth0.searchParams.get("redirect_uri")).toBe(`${alt}/callback`);
+    const calls = auth0Calls.length;
+    const { code, verifier } = await login(clientId, undefined, alt);
+    expect(auth0Calls[calls].get("redirect_uri")).toBe(`${alt}/callback`);
+
+    // Its code is no good on the other origin (and trying does not spend it)…
+    const elsewhere = await exchange(clientId, code, verifier, undefined, base);
+    expect(elsewhere.status).toBe(400);
+    expect((await json(elsewhere)).error).toBe("invalid_grant");
+    const tokens = await json(await exchange(clientId, code, verifier, undefined, alt));
+    expect(tokens.access_token).toBeTruthy();
+
+    // …nor its access token…
+    const session = await mcpPost(alt, tokens.access_token, INITIALIZE);
+    expect(session.status).toBe(200);
+    expect((await initResult(session)).serverInfo.icons[0].src).toBe(`${alt}/icon.png`);
+    expect((await mcpPost(base, tokens.access_token, INITIALIZE)).status).toBe(401);
+
+    // …nor its refresh token, which still works where it was issued.
+    const crossRefresh = await refreshWith(clientId, tokens.refresh_token, base);
+    expect(crossRefresh.status).toBe(400);
+    expect((await json(crossRefresh)).error).toBe("invalid_grant");
+    const refreshed = await refreshWith(clientId, tokens.refresh_token, alt);
+    expect(refreshed.status).toBe(200);
+    expect((await mcpPost(alt, (await json(refreshed)).access_token, INITIALIZE)).status).toBe(200);
+  });
+
+  it("refuses the other origin as the resource", async () => {
+    const challenge = b64url(createHash("sha256").update("r".repeat(48)).digest());
+    const res = await fetch(authorizeUrl(clientId, challenge, undefined, { resource: `${base}/mcp` }, alt), noRedirect);
+    expect(res.status).toBe(302);
+    expect(new URL(res.headers.get("location")!).searchParams.get("error")).toBe("invalid_target");
+  });
+
+  it("only takes the consent answer and Auth0's return on the origin the login started on", async () => {
+    const challenge = b64url(createHash("sha256").update("o".repeat(48)).digest());
+    const { loginId, cookie } = await openAuthorize(authorizeUrl(clientId, challenge));
+    const wrong = await consent(loginId, "allow", cookie, {}, alt);
+    expect(wrong.status).toBe(400);
+    expect(await wrong.text()).toMatch(/different address/);
+    // Not spent: answered on its own origin, it goes on to Auth0, whose return is likewise refused elsewhere.
+    const state = new URL((await consent(loginId, "allow", cookie)).headers.get("location")!).searchParams.get("state")!;
+    const back = await fetch(`${alt}/callback?code=auth0-code&state=${state}`, { ...noRedirect, headers: { cookie } });
+    expect(back.status).toBe(400);
+  });
+
+  it("keeps records stored before there was a second origin working on the canonical one only", async () => {
+    // As written by the previous release: no origin on the grant or the tokens.
+    const { code, verifier } = await login(clientId);
+    const tokens = await json(await exchange(clientId, code, verifier));
+    for (const t of [tokens.access_token, tokens.refresh_token]) {
+      const rec = (await store.tokens.get(hashToken(t)))!;
+      expect(rec.origin).toBe(base);
+      delete rec.origin;
+      await store.tokens.put(hashToken(t), rec);
+    }
+
+    expect((await mcpPost(base, tokens.access_token, INITIALIZE)).status).toBe(200);
+    expect((await mcpPost(alt, tokens.access_token, INITIALIZE)).status).toBe(401);
+    expect((await refreshWith(clientId, tokens.refresh_token, alt)).status).toBe(400);
+    const refreshed = await refreshWith(clientId, tokens.refresh_token, base);
+    expect(refreshed.status).toBe(200);
+    // Its successors carry the origin from now on.
+    expect((await store.tokens.get(hashToken((await json(refreshed)).refresh_token)))!.origin).toBe(base);
+  });
+});

@@ -31,16 +31,30 @@ const CLIENT_SECRET_TTL_S = 30 * 24 * 60 * 60;
  * opened /authorize (src/auth/consent.ts).
  *   /token     → exchangeAuthorizationCode() / exchangeRefreshToken()
  *   /mcp       → verifyAccessToken()
+ *
+ * One provider serves one public origin (src/server.ts makes one per host the
+ * server answers on). It is the issuer, the /mcp resource and the Auth0
+ * redirect URI for that origin, and everything it stores carries the origin:
+ * a login, code or token is only accepted back on the origin it was issued on.
+ * Records from before the server had more than one origin carry none and
+ * belong to the canonical one, MCP_SERVER_HOST, which is the host they were
+ * issued on, so those clients keep working without signing in again.
  */
 export class ApimOAuthProvider implements OAuthServerProvider {
   readonly clientsStore: OAuthRegisteredClientsStore;
+  /** The public origin this provider serves (https://host, no trailing slash). */
+  readonly origin: string;
+  private readonly canonicalOrigin: string;
   private readonly cipher: PropsCipher;
 
   constructor(
     private readonly env: Env,
     private readonly store: Store,
     private readonly deps: { cimd?: CimdDeps } = {},
+    origin: string = env.MCP_SERVER_HOST,
   ) {
+    this.origin = new URL(origin).origin;
+    this.canonicalOrigin = new URL(env.MCP_SERVER_HOST).origin;
     this.cipher = new PropsCipher(env.GRANT_ENCRYPTION_KEY);
     this.clientsStore = {
       getClient: (id) => this.getClient(id),
@@ -97,6 +111,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       codeVerifier: randomToken(64),
       bindingKey: binding.key,
       browserBinding: hashToken(binding.value),
+      origin: this.origin,
       expiresAt: Date.now() + PENDING_LOGIN_TTL_S * 1000,
     });
     setBinding(res, binding, this.secureCookies);
@@ -120,6 +135,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     // approved login is never one the page asks about, so its id is not accepted as a login id.
     const peek = await this.store.pendingLogins.get(loginId);
     if (peek && !peek.consented) {
+      this.checkLoginOrigin(peek);
       this.checkBinding(peek, req);
       if (allow) {
         const approved = await this.store.pendingLogins.move(loginId, approvedId, { consented: true });
@@ -132,6 +148,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     // Answered already (or a concurrent answer got there first).
     const approved = await this.store.pendingLogins.get(approvedId);
     if (approved?.consented) {
+      this.checkLoginOrigin(approved);
       this.checkBinding(approved, req);
       if (allow) return this.auth0Url(approvedId, approved);
       const withdrawn = await this.store.pendingLogins.consume(approvedId);
@@ -164,6 +181,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       scopes: pending.scopes,
       encryptedProps: await this.cipher.encrypt(props),
       state: {},
+      origin: this.origin,
       createdAt: now,
       expiresAt: now + REFRESH_TOKEN_TTL_S * 1000,
     });
@@ -175,6 +193,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       codeChallenge: pending.codeChallenge,
       redirectUri: pending.redirectUri,
       resource: pending.resource,
+      origin: this.origin,
       expiresAt: now + AUTH_CODE_TTL_S * 1000,
     });
 
@@ -186,7 +205,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
 
   async challengeForAuthorizationCode(client: OAuthClientInformationFull, code: string): Promise<string> {
     const rec = await this.store.authCodes.get(hashToken(code));
-    if (!rec || rec.clientId !== client.client_id) throw new InvalidGrantError("Invalid authorization code");
+    if (!rec || rec.clientId !== client.client_id || !this.issuedHere(rec)) throw new InvalidGrantError("Invalid authorization code");
     return rec.codeChallenge;
   }
 
@@ -201,7 +220,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     // follows is what makes the code single-use: of concurrent exchanges, exactly one gets tokens.
     const key = hashToken(code);
     const peek = await this.store.authCodes.get(key);
-    if (!peek || peek.clientId !== client.client_id) throw new InvalidGrantError("Invalid authorization code");
+    if (!peek || peek.clientId !== client.client_id || !this.issuedHere(peek)) throw new InvalidGrantError("Invalid authorization code");
     if (redirectUri !== undefined && redirectUri !== peek.redirectUri) throw new InvalidGrantError("redirect_uri does not match");
     this.checkResource(resource);
     if (peek.resource !== undefined && resource !== undefined && peek.resource !== resource.href) {
@@ -228,6 +247,8 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     const peek = await this.store.tokens.get(key);
     if (!peek || peek.kind !== "refresh" || peek.clientId !== client.client_id) throw new InvalidGrantError("Invalid refresh token");
     if (peek.usedAt !== undefined) throw await this.revokeOnReplay(peek);
+    // A refresh token is only good on the origin that issued it (the replay check above applies on any origin).
+    if (!this.issuedHere(peek)) throw new InvalidGrantError("Invalid refresh token");
     const grant = await this.store.grants.get(peek.grantId);
     if (!grant) throw new InvalidGrantError("Grant no longer exists");
     if (scopes?.some((s) => !grant.scopes.includes(s))) throw new InvalidRequestError("Requested scope exceeds the grant");
@@ -243,7 +264,8 @@ export class ApimOAuthProvider implements OAuthServerProvider {
 
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     const rec = await this.store.tokens.get(hashToken(token));
-    if (!rec || rec.kind !== "access") throw new InvalidTokenError("Invalid or expired access token");
+    // A token from another of this server's origins is as unknown here as one never issued.
+    if (!rec || rec.kind !== "access" || !this.issuedHere(rec)) throw new InvalidTokenError("Invalid or expired access token");
     // The grant is what gets revoked (replay detection, or by hand), so a live token needs a live grant.
     if (!(await this.store.grants.get(rec.grantId))) throw new InvalidTokenError("The authorization was revoked; sign in again");
     return {
@@ -266,7 +288,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
     const key = hashToken(request.token);
     const rec = await this.store.tokens.get(key);
-    if (!rec || rec.clientId !== client.client_id) return;
+    if (!rec || rec.clientId !== client.client_id || !this.issuedHere(rec)) return;
     if (rec.kind === "refresh") await this.store.grants.delete(rec.grantId);
     else await this.store.tokens.delete(key);
   }
@@ -289,14 +311,22 @@ export class ApimOAuthProvider implements OAuthServerProvider {
 
   // ---- the browser a login belongs to ----
 
-  /** This server's own origin: the only one the consent form may be posted from. */
-  get origin(): string {
-    return new URL(this.env.MCP_SERVER_HOST).origin;
-  }
-
   /** Served over HTTPS (always, when hosted): the cookie is then Secure and __Host- prefixed. */
   private get secureCookies(): boolean {
-    return this.env.MCP_SERVER_HOST.startsWith("https://");
+    return this.origin.startsWith("https://");
+  }
+
+  /** Whether a stored record was issued on this provider's origin; one with none predates multiple origins (see the class). */
+  private issuedHere(rec: { origin?: string }): boolean {
+    return (rec.origin ?? this.canonicalOrigin) === this.origin;
+  }
+
+  /**
+   * A login is answered and finished on the origin it started on. Its cookie is host-only, so another origin would
+   * fail the binding check anyway; this says so plainly, and does not rely on the cookie for it.
+   */
+  private checkLoginOrigin(pending: PendingLogin): void {
+    if (!this.issuedHere(pending)) throw new LoginError("This sign-in was started on a different address. Start connecting again from your application.");
   }
 
   /** The request must carry the login's own binding cookie (src/auth/consent.ts). */
@@ -327,6 +357,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   private async finishAtCallback(state: string, req: Request, res: Response): Promise<PendingLogin> {
     const pending = await this.store.pendingLogins.consume(state);
     if (!pending) throw new LoginError("Login session expired — please try again");
+    this.checkLoginOrigin(pending);
     this.checkBinding(pending, req);
     clearBinding(res, pending.bindingKey, this.secureCookies);
     return pending;
@@ -351,14 +382,15 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     return new InvalidGrantError("Refresh token reuse detected; the authorization has been revoked. Sign in again");
   }
 
+  /** Auth0 sends the user back to the origin the login started on; each one is an allowed callback URL there. */
   private get callbackUrl(): string {
-    return `${this.env.MCP_SERVER_HOST}/callback`;
+    return `${this.origin}/callback`;
   }
 
-  /** RFC 8707: a client that names a resource must name this server. */
+  /** RFC 8707: a client that names a resource must name this origin's /mcp. */
   private checkResource(resource: URL | undefined): void {
     if (resource === undefined) return;
-    const expected = new URL("/mcp", this.env.MCP_SERVER_HOST);
+    const expected = new URL("/mcp", this.origin);
     if (resource.origin !== expected.origin || resource.pathname.replace(/\/$/, "") !== expected.pathname) {
       throw new InvalidTargetError(`Unknown resource ${resource.href}; this server is ${expected.href}`);
     }
@@ -380,6 +412,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       grantId,
       scopes,
       resource,
+      origin: this.origin,
       expiresAt: Math.min(now + ACCESS_TOKEN_TTL_S * 1000, grant.expiresAt),
     });
     await this.store.tokens.put(hashToken(refreshToken), {
@@ -388,6 +421,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
       grantId,
       scopes,
       resource,
+      origin: this.origin,
       expiresAt: grant.expiresAt,
     });
     // A public client has no secret to expire, so its registration lives as long as its newest grant; otherwise a

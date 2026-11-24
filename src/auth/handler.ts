@@ -20,7 +20,7 @@ export function authRouter(provider: ApimOAuthProvider): Router {
   const consentLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false });
 
   r.post("/consent", consentLimit, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
-    // A browser names the page a form was posted from; one of ours is the only acceptable answer. (The binding cookie,
+    // A browser names the page a form was posted from; this origin's own is the only acceptable answer. (The binding cookie,
     // SameSite=Lax, already stays behind on a cross-site post; this refuses one outright.)
     const origin = req.header("origin");
     if (origin !== undefined && origin !== provider.origin) {
@@ -94,10 +94,6 @@ export function authRouter(provider: ApimOAuthProvider): Router {
   // Privacy notice for the connector listing. Replace with the published policy.
   r.get("/privacy", (_req, res) => {
     res.type("html").send(PRIVACY_HTML);
-  });
-
-  r.get("/healthz", (_req, res) => {
-    res.type("text").send("ok");
   });
 
   return r;

@@ -1,5 +1,6 @@
-# Terraform plan for hosting the APIcontext MCP server on Google Cloud Run: QC behind mcp-qc.apimetrics.io and prod
-# behind mcp.apimetrics.io, one Terraform workspace each (environments.tf).
+# Terraform plan for hosting the APIcontext MCP server on Google Cloud Run: QC behind mcp-qc.apimetrics.io and
+# mcp-qc.apicontext.com, prod behind mcp.apimetrics.io and mcp.apicontext.com, one Terraform workspace each
+# (environments.tf).
 # See README.md here and ../README.md § Hosting on Google Cloud Run.
 
 terraform {
@@ -38,8 +39,8 @@ provider "google" {
   region  = local.env.region
 }
 
-# The DNS record for the environment's domain (dns.tf). The token needs Zone → DNS → Edit on apimetrics.io; pass it as
-# TF_VAR_cloudflare_api_token.
+# The DNS records for the environment's domains (dns.tf). The token needs Zone → DNS → Edit on apimetrics.io and
+# apicontext.com; pass it as TF_VAR_cloudflare_api_token.
 provider "cloudflare" {
   api_token = var.cloudflare_api_token
 }

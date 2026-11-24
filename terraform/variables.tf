@@ -5,7 +5,7 @@ variable "auth0_client_secret" {
 }
 
 variable "cloudflare_api_token" {
-  description = "Cloudflare API token allowed to edit DNS records in the apimetrics.io zone (Zone → DNS → Edit), for the environment's A record (dns.tf). Pass it as TF_VAR_cloudflare_api_token."
+  description = "Cloudflare API token allowed to edit DNS records (Zone → DNS → Edit) in both the apimetrics.io and apicontext.com zones, for the environment's A records (dns.tf). Pass it as TF_VAR_cloudflare_api_token."
   type        = string
   sensitive   = true
 }

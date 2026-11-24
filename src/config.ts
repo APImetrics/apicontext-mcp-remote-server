@@ -7,6 +7,12 @@ export interface Config extends Env {
   store: "firestore" | "memory";
   /** Firestore database id. Named databases let a project keep its Datastore-mode default database. */
   firestoreDatabase: string;
+  /**
+   * Every public origin the server answers on: MCP_SERVER_HOST first, then the rest of MCP_SERVER_HOSTS. Each is a
+   * complete OAuth authorization server and MCP endpoint of its own (src/server.ts); requests for any other host are
+   * refused.
+   */
+  serverOrigins: string[];
   /** Number of trusted reverse proxies in front of the server (X-Forwarded-For hops). */
   trustProxyHops: number;
 }
@@ -33,18 +39,43 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const store = env.SESSION_STORE ?? "firestore";
   if (store !== "firestore" && store !== "memory") throw new Error(`SESSION_STORE must be "firestore" or "memory", not "${store}"`);
 
+  const canonical = originOf(env.MCP_SERVER_HOST!, "MCP_SERVER_HOST");
+  const others = (env.MCP_SERVER_HOSTS ?? "")
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean)
+    .map((h) => originOf(h, "MCP_SERVER_HOSTS"));
+  const serverOrigins = [...new Set([canonical, ...others])];
+  const hosts = serverOrigins.map((o) => new URL(o).host);
+  if (new Set(hosts).size !== hosts.length) throw new Error(`MCP_SERVER_HOSTS names a host twice, with different schemes: ${serverOrigins.join(", ")}`);
+
   return {
     AUTH0_DOMAIN: env.AUTH0_DOMAIN!,
     AUTH0_CLIENT_ID: env.AUTH0_CLIENT_ID!,
     AUTH0_AUDIENCE: env.AUTH0_AUDIENCE!,
     API_BASE_URL: env.API_BASE_URL!,
-    MCP_SERVER_HOST: env.MCP_SERVER_HOST!.replace(/\/$/, ""),
+    MCP_SERVER_HOST: canonical,
     AUTH0_CLIENT_SECRET: env.AUTH0_CLIENT_SECRET!,
     GRANT_ENCRYPTION_KEY: env.GRANT_ENCRYPTION_KEY!,
+    serverOrigins,
     port: Number(env.PORT ?? 8080),
     store,
     firestoreDatabase: env.FIRESTORE_DATABASE ?? "(default)",
     // Behind Google's external load balancer and Cloud Run, X-Forwarded-For is "client, load balancer": two hops.
     trustProxyHops: Number(env.TRUST_PROXY_HOPS ?? 2),
   };
+}
+
+/** An http(s) origin, written as one ("https://host[:port]", a trailing slash allowed); anything more is an error. */
+function originOf(value: string, setting: string): string {
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    throw new Error(`${setting}: "${value}" is not a URL`);
+  }
+  if ((u.protocol !== "https:" && u.protocol !== "http:") || u.username || u.password || u.search || u.hash || u.pathname !== "/") {
+    throw new Error(`${setting}: "${value}" must be an origin such as https://mcp.example.com, with no path`);
+  }
+  return u.origin;
 }
