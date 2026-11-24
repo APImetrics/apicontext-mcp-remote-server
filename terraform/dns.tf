@@ -30,8 +30,8 @@ moved {
 }
 
 # Records added by hand before this file managed them are adopted, rather than a second record added beside them, on
-# the first apply that names them (dns_record_import_ids in environments.tf). Adopting a record whose type is not A
-# (prod's mcp.apicontext.com, a CNAME) is followed by replacing it. An entry for a record already in the state is a
+# the first apply that names them (dns_record_import_ids in environments.tf). A record adopted with another type (prod's
+# mcp.apicontext.com, a CNAME) becomes the A record on the same apply. An entry for a record already in the state is a
 # no-op.
 import {
   for_each = {

@@ -46,8 +46,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     .filter(Boolean)
     .map((h) => originOf(h, "MCP_SERVER_HOSTS"));
   const serverOrigins = [...new Set([canonical, ...others])];
-  const hosts = serverOrigins.map((o) => new URL(o).host);
-  if (new Set(hosts).size !== hosts.length) throw new Error(`MCP_SERVER_HOSTS names a host twice, with different schemes: ${serverOrigins.join(", ")}`);
+  const hosts = serverOrigins.map((o) => hostKey(new URL(o)));
+  if (new Set(hosts).size !== hosts.length) throw new Error(`MCP_SERVER_HOSTS names one host twice: ${serverOrigins.join(", ")}`);
 
   return {
     AUTH0_DOMAIN: env.AUTH0_DOMAIN!,
@@ -64,6 +64,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     // Behind Google's external load balancer and Cloud Run, X-Forwarded-For is "client, load balancer": two hops.
     trustProxyHops: Number(env.TRUST_PROXY_HOPS ?? 2),
   };
+}
+
+/**
+ * How a host is matched: lower case, without a trailing dot, and without port 80 or 443 (behind the load balancer the
+ * scheme the client used is not known, so either default port means "no port"). The server picks the origin for a
+ * request by comparing this for its Host header with this for each origin (src/server.ts).
+ */
+export function hostKey(u: URL): string {
+  const hostname = u.hostname.replace(/\.$/, "");
+  return u.port === "" || u.port === "80" || u.port === "443" ? hostname : `${hostname}:${u.port}`;
 }
 
 /** An http(s) origin, written as one ("https://host[:port]", a trailing slash allowed); anything more is an error. */

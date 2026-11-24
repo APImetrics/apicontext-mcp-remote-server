@@ -32,5 +32,7 @@ describe("loadConfig: the origins the server answers on", () => {
 
   it("refuses one host under two schemes", () => {
     expect(() => loadConfig({ ...base, MCP_SERVER_HOSTS: "http://mcp.apimetrics.io" })).toThrow(/twice/);
+    expect(() => loadConfig({ ...base, MCP_SERVER_HOSTS: "http://mcp.apimetrics.io:443" })).toThrow(/twice/);
+    expect(loadConfig({ ...base, MCP_SERVER_HOSTS: "https://mcp.apimetrics.io:8443" }).serverOrigins).toHaveLength(2);
   });
 });

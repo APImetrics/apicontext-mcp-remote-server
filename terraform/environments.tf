@@ -37,7 +37,7 @@ locals {
       service_name = "apicontext-mcp-prod"
       domains      = ["mcp.apimetrics.io", "mcp.apicontext.com"]
       dns_record_import_ids = {
-        # A CNAME to cname.getgram.ai, the old prototype: adopted, then replaced by the A record (a type change)
+        # A CNAME to cname.getgram.ai, the old prototype: adopted, and made the A record on the same apply
         "mcp.apicontext.com" = "TODO-cloudflare-record-id"
       }
       auth0_domain    = "auth.apimetrics.io"               # custom domain of the apimetrics.auth0.com tenant

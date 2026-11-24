@@ -661,6 +661,25 @@ describe("more than one host", () => {
     }
     expect((await withHost("/mcp", "mcp.evil.example")).status).toBe(421);
     expect(await withHost("/healthz", "mcp.evil.example")).toEqual({ status: 200, body: "ok" });
+    // The same host written as a fully qualified name, or with a default port, is the same host.
+    const port = new URL(base).port;
+    expect((await withHost("/.well-known/oauth-authorization-server", `LOCALHOST.:${port}`)).status).toBe(200);
+  });
+
+  it("counts a client's requests on every origin against one rate limit", async () => {
+    // Both from the one client address, to base's address, naming each origin's host.
+    const register = (host: string): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const req = httpRequest(`${base}/register`, { method: "POST", headers: { host, "content-type": "application/json" } }, (res) => {
+          res.resume();
+          expect(res.statusCode).toBe(201);
+          resolve(Number(res.headers["ratelimit-remaining"]));
+        });
+        req.on("error", reject);
+        req.end(JSON.stringify({ redirect_uris: ["http://localhost:9999/cb"], token_endpoint_auth_method: "none", client_name: "count" }));
+      });
+    const first = await register(new URL(base).host);
+    expect(await register(new URL(alt).host)).toBe(first - 1);
   });
 
   it("runs a whole login on the second origin, bound to it", async () => {

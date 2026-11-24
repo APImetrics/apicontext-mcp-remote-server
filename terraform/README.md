@@ -167,8 +167,8 @@ removed.
   can edit the zone; check it covers `apicontext.com` too. Records added by hand before are named in each
   environment's `dns_record_import_ids` (by domain), and the `import` block in `dns.tf` adopts them rather than adding a
   second record; one already in the state is left alone. Prod's `mcp.apicontext.com` is adopted as the CNAME it was
-  (to `cname.getgram.ai`, the old prototype) and then replaced by the A record, since a record's type cannot change in
-  place. While any zone or record id in `environments.tf` is still a `TODO` placeholder, the plan stops.
+  (to `cname.getgram.ai`, the old prototype) and becomes the A record on the same apply; the plan shows whether
+  Cloudflare changes the type in place or replaces the record. While any zone or record id in `environments.tf` is still a `TODO` placeholder, the plan stops.
 - **The Auth0 applications** are managed in `../APIm/infrastructure/auth0` (`mcp.tf`, settings in each environment's
   `conf/<env>/config.yml`); only their client IDs are copied here.
 - **Not covered:** creating the project.

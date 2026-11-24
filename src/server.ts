@@ -7,7 +7,9 @@ import { clientRegistrationHandler } from "@modelcontextprotocol/sdk/server/auth
 import { revocationHandler } from "@modelcontextprotocol/sdk/server/auth/handlers/revoke.js";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import { loadConfig, type Config } from "./config";
+import { rateLimit, type RateLimitRequestHandler } from "express-rate-limit";
+import { TooManyRequestsError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
+import { hostKey, loadConfig, type Config } from "./config";
 import { ApimOAuthProvider } from "./auth/provider";
 import { authRouter } from "./auth/handler";
 import { GrantTokenRegistry, McpSession } from "./mcp/session";
@@ -53,6 +55,26 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null });
   };
 
+  // Per-address rate limits on the OAuth endpoints, the SDK's own figures, kept once for the whole server rather than
+  // once per origin (the SDK's handlers would each make their own), so a client gets no more by switching host names.
+  const limiter = (windowMs: number, limit: number, what: string): RateLimitRequestHandler =>
+    rateLimit({
+      windowMs,
+      limit,
+      standardHeaders: true,
+      legacyHeaders: false,
+      skip: (req) => req.method === "OPTIONS", // CORS preflights, which the SDK answers before its own limiter
+      message: new TooManyRequestsError(`You have exceeded the rate limit for ${what}`).toResponseObject(),
+    });
+  const limits = {
+    "/authorize": limiter(15 * 60 * 1000, 100, "authorization requests"),
+    "/token": limiter(15 * 60 * 1000, 50, "token requests"),
+    "/register": limiter(60 * 60 * 1000, 20, "client registration requests"),
+    "/revoke": limiter(15 * 60 * 1000, 50, "token revocation requests"),
+  };
+  // The same allowance per address as /authorize, whose page this form is (src/auth/handler.ts).
+  const consentLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false });
+
   /** Everything served on one origin. The session table is shared, but a session only answers on its own origin. */
   const originRouter = (origin: string): Router => {
     const provider = new ApimOAuthProvider(config, store, deps, origin);
@@ -67,12 +89,12 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
       ...createOAuthMetadata({ provider, issuerUrl: issuer, serviceDocumentationUrl }),
       client_id_metadata_document_supported: true,
     };
-    r.use("/authorize", authorizationHandler({ provider }));
-    r.use("/token", tokenHandler({ provider }));
-    r.use("/register", clientRegistrationHandler({ clientsStore: provider.clientsStore }));
-    r.use("/revoke", revocationHandler({ provider }));
+    r.use("/authorize", limits["/authorize"], authorizationHandler({ provider, rateLimit: false }));
+    r.use("/token", limits["/token"], tokenHandler({ provider, rateLimit: false }));
+    r.use("/register", limits["/register"], clientRegistrationHandler({ clientsStore: provider.clientsStore, rateLimit: false }));
+    r.use("/revoke", limits["/revoke"], revocationHandler({ provider, rateLimit: false }));
     r.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: mcpUrl, resourceName: "APIcontext MCP", serviceDocumentationUrl }));
-    r.use(authRouter(provider));
+    r.use(authRouter(provider, consentLimit));
 
     const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });
 
@@ -127,7 +149,7 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     return r;
   };
 
-  const byHost = new Map(config.serverOrigins.map((origin) => [new URL(origin).host, originRouter(origin)]));
+  const byHost = new Map(config.serverOrigins.map((origin) => [hostKey(new URL(origin)), originRouter(origin)]));
 
   // Answers on any host: whatever checks liveness may not name one of ours.
   app.get("/healthz", (_req, res) => {
@@ -137,6 +159,8 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
   app.use((req, res, next) => {
     const router = byHost.get(requestHost(req) ?? "");
     if (!router) {
+      // Logged, so that a proxy in front sending a Host of its own (which would refuse everything) is plain to see.
+      console.warn(JSON.stringify({ event: "unknown_host", host: String(req.headers.host ?? "").slice(0, 100), path: req.path.slice(0, 100) }));
       res.status(421).type("text").send("This server does not answer for that host name");
       return;
     }
@@ -160,7 +184,7 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
 }
 
 /**
- * The host the client asked for, normalized as URL.host is (lower case, default port dropped), from the Host header.
+ * The host the client asked for, from the Host header, normalized as the origins are (hostKey in src/config.ts).
  * Google's load balancer and Cloud Run pass Host through unchanged. X-Forwarded-Host is deliberately not read: a
  * client can set it, and the load balancer passes it on as sent.
  */
@@ -168,8 +192,7 @@ export function requestHost(req: Request): string | undefined {
   const host = req.headers.host;
   if (!host || !/^[A-Za-z0-9.:[\]-]+$/.test(host)) return undefined;
   try {
-    const u = new URL(`http://${host}`);
-    return u.port === "443" ? u.hostname : u.host;
+    return hostKey(new URL(`http://${host}`));
   } catch {
     return undefined;
   }

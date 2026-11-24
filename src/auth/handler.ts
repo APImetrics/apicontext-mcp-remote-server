@@ -1,11 +1,11 @@
-import express, { Router } from "express";
-import { rateLimit } from "express-rate-limit";
+import express, { Router, type RequestHandler } from "express";
 import type { ApimOAuthProvider } from "./provider";
 import { LoginError } from "./provider";
 import { ICON_PNG } from "./icon";
 
 /**
- * The human-facing pages, and the OAuth legs the SDK's router does not own:
+ * The human-facing pages of one origin (src/server.ts makes one per origin and passes the /consent rate limiter, which
+ * all origins share), and the OAuth legs the SDK's router does not own:
  *   POST /consent   → the user answers the consent page /authorize showed; on to Auth0, or
  *                     back to the client with access_denied.
  *   GET /callback   → Auth0 sends the user back here; the provider finishes the login
@@ -13,11 +13,8 @@ import { ICON_PNG } from "./icon";
  * Both only accept the browser that opened /authorize (src/auth/consent.ts).
  * (/authorize, /token, /register and the metadata documents are the SDK router's.)
  */
-export function authRouter(provider: ApimOAuthProvider): Router {
+export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHandler): Router {
   const r = Router();
-
-  // The same allowance per address as the SDK gives /authorize, whose page this form is.
-  const consentLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 100, standardHeaders: true, legacyHeaders: false });
 
   r.post("/consent", consentLimit, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res) => {
     // A browser names the page a form was posted from; this origin's own is the only acceptable answer. (The binding cookie,
