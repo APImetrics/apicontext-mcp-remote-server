@@ -10,8 +10,9 @@ build time against a pinned OpenAPI snapshot.
 > operations in the pinned OpenAPI document produces a correctly described MCP
 > tool that executes against APIcontext **without workflow-specific TypeScript**.
 
-Hosted in two environments: **QC** at `https://mcp-qc.apimetrics.io` (released from `develop`) and **prod** at
-`https://mcp.apimetrics.io` (released from `main`).
+Hosted in two environments: **QC** at `https://mcp-qc.apimetrics.io` and `https://mcp-qc.apicontext.com` (released
+from `develop`) and **prod** at `https://mcp.apimetrics.io` and `https://mcp.apicontext.com` (released from `main`).
+Each name is a complete MCP endpoint of its own; neither redirects to the other.
 
 ## Architecture — four separated layers
 
@@ -265,7 +266,8 @@ and requires a reviewed `planHash`.
 
 The server is a Node application (Express, the MCP SDK's OAuth router and
 streamable HTTP transport) hosted on Google Cloud Run behind
-`mcp-qc.apimetrics.io` (QC) and `mcp.apimetrics.io` (prod), with OAuth clients, grants, tokens and the selected
+`mcp-qc.apimetrics.io` and `mcp-qc.apicontext.com` (QC) and `mcp.apimetrics.io` and `mcp.apicontext.com` (prod),
+with OAuth clients, grants, tokens and the selected
 project in Firestore (`src/store/`). It is its own OAuth 2.1 authorization
 server for MCP clients (dynamic registration, PKCE, opaque tokens, refresh
 rotation) and delegates the login itself to Auth0 (`src/auth/`).
@@ -287,7 +289,9 @@ claude mcp add --transport http apimetrics https://mcp.apimetrics.io/mcp
 ```
 
 Settings come from the environment (`src/config.ts`): `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_AUDIENCE`,
-`API_BASE_URL`, `MCP_SERVER_HOST`, the secrets `AUTH0_CLIENT_SECRET` and `GRANT_ENCRYPTION_KEY` (32 bytes as hex,
+`API_BASE_URL`, `MCP_SERVER_HOST` (the canonical origin), optionally `MCP_SERVER_HOSTS` (every origin the server
+answers on, comma-separated; each gets its own issuer, metadata, `/mcp` resource and Auth0 callback, and logins and
+tokens stay on the origin that issued them; requests for any other host get 421), the secrets `AUTH0_CLIENT_SECRET` and `GRANT_ENCRYPTION_KEY` (32 bytes as hex,
 encrypts the stored Auth0 tokens), and optionally `SESSION_STORE` (`firestore`, or `memory` for local work),
 `FIRESTORE_DATABASE`, `PORT` and `TRUST_PROXY_HOPS`.
 
@@ -320,19 +324,19 @@ access.
 
 `terraform/` builds the hosting (secrets, service account, Firestore database and TTL policies, the Cloud Run
 service, the load balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases
-the code to it with `gcloud run deploy --source .` using the `Dockerfile`. Terraform also keeps the domain's DNS
-record in Cloudflare; the Auth0 applications are managed in the APIm repo, `../APIm/infrastructure/auth0` when the two
+the code to it with `gcloud run deploy --source .` using the `Dockerfile`. Terraform also keeps the domains' DNS
+records in Cloudflare; the Auth0 applications are managed in the APIm repo, `../APIm/infrastructure/auth0` when the two
 repos are checked out side by side.
 
-Each environment is a Terraform workspace (`qc`, `prod`); its project, region, domain, Auth0 and API settings are in
+Each environment is a Terraform workspace (`qc`, `prod`); its project, region, domains, Auth0 and API settings are in
 `terraform/environments.tf`.
 
 ```bash
 # Once per environment: the state bucket (commands in terraform/versions.tf), then the hosting
 cd terraform && terraform init
 terraform workspace select qc    # or prod
-export TF_VAR_cloudflare_api_token='…'   # Zone → DNS → Edit on apimetrics.io (the domain's A record)
-TF_VAR_auth0_client_secret='…' terraform apply
+export TF_VAR_cloudflare_api_token='…'   # Zone → DNS → Edit on apimetrics.io and apicontext.com (the A records)
+TF_VAR_auth0_client_secret='…' terraform apply   # first: the apicontext.com prerequisites in terraform/README.md
 
 # Each release (typecheck and tests first; nothing is released if one fails)
 ./deploy.sh --check              # what would be released, and to where
@@ -343,8 +347,8 @@ Branches and releases follow the `APIm` repo:
 
 | Branch | Environment | Released by |
 | --- | --- | --- |
-| `develop` | QC (`apimetrics-qc`, `mcp-qc.apimetrics.io`) | every push, `.github/workflows/qc-deploy.yml` |
-| `main` | prod (`viatests`, `mcp.apimetrics.io`) | every push, `.github/workflows/prod-deploy.yml` |
+| `develop` | QC (`apimetrics-qc`, `mcp-qc.apimetrics.io`, `mcp-qc.apicontext.com`) | every push, `.github/workflows/qc-deploy.yml` |
+| `main` | prod (`viatests`, `mcp.apimetrics.io`, `mcp.apicontext.com`) | every push, `.github/workflows/prod-deploy.yml` |
 
 Feature pull requests target `develop`; a prod release is a pull request from `develop` into `main`. A hotfix merged
 straight into `main` is cherry-picked back to `develop` as a pull request by `create-pr-for-hotfixes.yml`. Pull

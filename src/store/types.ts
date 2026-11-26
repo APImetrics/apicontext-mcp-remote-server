@@ -69,6 +69,8 @@ export interface PendingLogin {
   bindingKey: string;
   browserBinding: string;
   consented?: boolean;
+  /** The origin it was issued on (src/auth/provider.ts); absent on records from before there was more than one: MCP_SERVER_HOST. */
+  origin?: string;
   expiresAt: number;
 }
 
@@ -79,6 +81,8 @@ export interface AuthCodeRecord {
   codeChallenge: string;
   redirectUri: string;
   resource?: string;
+  /** The origin it was issued on (src/auth/provider.ts); absent on records from before there was more than one: MCP_SERVER_HOST. */
+  origin?: string;
   expiresAt: number;
 }
 
@@ -93,6 +97,8 @@ export interface TokenRecord {
   grantId: string;
   scopes: string[];
   resource?: string;
+  /** The origin it was issued on (src/auth/provider.ts); absent on records from before there was more than one: MCP_SERVER_HOST. */
+  origin?: string;
   expiresAt: number;
   usedAt?: number;
 }
@@ -105,6 +111,8 @@ export interface GrantRecord {
   /** Props (src/types.ts) encrypted with GRANT_ENCRYPTION_KEY. */
   encryptedProps: string;
   state: GrantState;
+  /** The origin it was issued on (src/auth/provider.ts); absent on records from before there was more than one: MCP_SERVER_HOST. */
+  origin?: string;
   createdAt: number;
   expiresAt: number;
 }
