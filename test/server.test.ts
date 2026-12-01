@@ -664,7 +664,7 @@ describe("OAuth 2.1 authorization server", () => {
       expect(stray.status).toBe(400);
       await stray.body?.cancel();
       await new Promise((r) => setTimeout(r, 20));
-      expect((registry as unknown as { holders: Map<string, unknown> }).holders.size).toBe(0);
+      expect((registry as unknown as { entries: Map<string, unknown> }).entries.size).toBe(0);
 
       const a1 = (await open(a)).id;
       const a2 = (await open(a)).id;

@@ -26,52 +26,66 @@ export const UNSAVED_HOLDER_GRACE_MS = 60 * 60 * 1000;
  * The upstream token holders of the grants with live sessions in this process,
  * one per grant. Sessions on the same grant share a holder, so a refresh by
  * one is seen by the others and only one refresh runs at a time (ApiClient).
+ *
+ * Holders are reference-counted: every acquire (a session, or an initialize
+ * still being answered) is matched by exactly one release, and a holder can
+ * only be forgotten once nothing holds it. Even then it is kept while a
+ * refresh is running on it or its result is unsaved: the rotated Auth0
+ * refresh token lives only in the holder until then, and a new holder built
+ * from the stored props would present the old one again, which Auth0 can
+ * treat as reuse and revoke. It is forgotten once the refresh has finished and
+ * been saved; one whose save failed is kept for UNSAVED_HOLDER_GRACE_MS for a
+ * reconnect to pick up and retry the save, then dropped.
  */
 export class GrantTokenRegistry {
-  private readonly holders = new Map<string, TokenHolder>();
+  private readonly entries = new Map<string, { holder: TokenHolder; refs: number; generation: number }>();
 
   /** The holder for a grant, created from (or, if the stored tokens are newer, updated with) the grant's props. */
   acquire(grantId: string, props: Props): TokenHolder {
     const stored = { accessToken: props.accessToken, refreshToken: props.refreshToken, expiresAt: props.expiresAt };
-    const holder = this.holders.get(grantId);
-    if (!holder) {
-      this.holders.set(grantId, stored);
+    const entry = this.entries.get(grantId);
+    if (!entry) {
+      this.entries.set(grantId, { holder: stored, refs: 1, generation: 0 });
       return stored;
     }
-    if (stored.expiresAt > holder.expiresAt) Object.assign(holder, stored, { unsaved: false });
-    this.orphaned.delete(holder);
-    return holder;
+    if (stored.expiresAt > entry.holder.expiresAt) Object.assign(entry.holder, stored, { unsaved: false });
+    entry.refs++;
+    entry.generation++; // any pending check from an earlier release is now stale
+    return entry.holder;
   }
 
-  /**
-   * Forget a grant's holder; called when its last session in this process is gone. Not while a refresh is running on
-   * it or its result is not yet saved: the rotated Auth0 refresh token lives only in the holder until then, and a new
-   * holder built from the stored props would present the old one again, which Auth0 can treat as reuse and revoke.
-   * Such a holder is forgotten once its refresh has finished and been saved. One whose save failed is kept for
-   * UNSAVED_HOLDER_GRACE_MS, for the grant's next session to pick up (acquire) and retry the save; after that it is
-   * dropped, so holders cannot accumulate. A session that acquires it in the meantime keeps it.
-   */
+  /** Give back one acquire. When nothing holds the grant's holder any more, it is forgotten as soon as that is safe. */
   release(grantId: string): void {
-    const holder = this.holders.get(grantId);
-    if (!holder) return;
-    this.orphaned.add(holder);
-    this.forgetWhenSafe(grantId, holder);
+    const entry = this.entries.get(grantId);
+    if (!entry || entry.refs === 0) return;
+    entry.refs--;
+    if (entry.refs === 0) this.forgetWhenSafe(grantId, entry, entry.generation);
   }
 
-  private readonly orphaned = new WeakSet<TokenHolder>();
+  /** Whether the registry still keeps a holder for the grant. */
+  holds(grantId: string): boolean {
+    return this.entries.has(grantId);
+  }
 
-  private forgetWhenSafe(grantId: string, holder: TokenHolder, graceOver = false): void {
-    if (!this.orphaned.has(holder) || this.holders.get(grantId) !== holder) return; // reacquired, or already gone
+  private forgetWhenSafe(
+    grantId: string,
+    entry: { holder: TokenHolder; refs: number; generation: number },
+    generation: number,
+    graceOver = false,
+  ): void {
+    // Reacquired since (refs, generation) or already gone: this check belongs to an earlier release.
+    if (this.entries.get(grantId) !== entry || entry.refs > 0 || entry.generation !== generation) return;
+    const { holder } = entry;
     if (holder.refreshing) {
       // Checked again once the refresh, and its save, have finished (ApiClient clears `refreshing` after both).
-      void holder.refreshing.then(() => setImmediate(() => this.forgetWhenSafe(grantId, holder, graceOver)));
+      void holder.refreshing.then(() => setImmediate(() => this.forgetWhenSafe(grantId, entry, generation, graceOver)));
       return;
     }
     if (holder.unsaved && !graceOver) {
-      setTimeout(() => this.forgetWhenSafe(grantId, holder, true), UNSAVED_HOLDER_GRACE_MS).unref();
+      setTimeout(() => this.forgetWhenSafe(grantId, entry, generation, true), UNSAVED_HOLDER_GRACE_MS).unref();
       return;
     }
-    this.holders.delete(grantId);
+    this.entries.delete(grantId);
   }
 }
 

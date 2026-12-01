@@ -63,8 +63,7 @@ export function createApp(
     const s = sessions.get(id);
     if (!s) return;
     sessions.delete(id);
-    for (const other of sessions.values()) if (other.grantId === s.grantId) return;
-    tokenRegistry.release(s.grantId);
+    tokenRegistry.release(s.grantId); // the session's own reference: the registry counts them
   };
   /**
    * Live sessions are capped, per grant (MAX_SESSIONS_PER_GRANT) and in all (MAX_SESSIONS): each has its own McpServer
@@ -226,14 +225,6 @@ export function createApp(
       // Pending until the session is in `sessions`, or until this request ends without one (a failed initialize).
       const unreserve = reserve(grantId);
       let initialized = false;
-      res.on("close", () => {
-        unreserve();
-        // A failed initialize made no session, so no drop() will release the token holder it acquired: release it
-        // here, unless the grant still has a live session or another initialize pending (they share the holder).
-        if (!initialized && !pending.byGrant.has(grantId) && ![...sessions.values()].some((s) => s.grantId === grantId)) {
-          tokenRegistry.release(grantId);
-        }
-      });
 
       const session = new McpSession(config, provider, grantId, loaded.grant, loaded.props, tokenRegistry.acquire(grantId, loaded.props));
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
@@ -253,8 +244,18 @@ export function createApp(
       transport.onclose = () => {
         if (transport.sessionId) drop(transport.sessionId);
       };
-      await session.server.connect(transport);
-      await transport.handleRequest(req, res, req.body);
+      try {
+        await session.server.connect(transport);
+        await transport.handleRequest(req, res, req.body);
+      } finally {
+        // Settled: the SDK has registered the session (onsessioninitialized, inside handleRequest) or never will.
+        // Without one, nothing else gives back the token-holder reference acquired above, or the reservation.
+        unreserve();
+        if (!initialized) {
+          tokenRegistry.release(grantId);
+          void transport.close();
+        }
+      }
     });
 
     return r;
