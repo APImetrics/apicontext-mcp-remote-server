@@ -1,6 +1,6 @@
 import { Validator } from "@cfworker/json-schema";
 import { TransportError, WorkflowError, sanitizeDetail } from "./errors";
-import { evaluateCondition, isAbsentOptionalInput, resolveStrict, type ExpressionScope } from "./expressions";
+import { collectExpressions, evaluateCondition, isAbsentOptionalInput, parseExpression, resolveStrict, type ExpressionScope } from "./expressions";
 import { TRANSFORMS, TransformInputError } from "./transforms/registry";
 import { DERIVATIONS, DerivationInputError } from "./derived/registry";
 import type {
@@ -337,6 +337,21 @@ export function pathSegment(name: string, value: string, code: ErrorCode = "INVA
   return encodeURIComponent(value);
 }
 
+/**
+ * Whether a parameter's value comes, in any part, from the API: an expression on a step's output or a response,
+ * whatever its spelling (single, template or pointer form). Inputs, and values derived from them, are the caller's.
+ */
+function fromUpstream(value: unknown): boolean {
+  return collectExpressions(value).some((e) => {
+    try {
+      const { root } = parseExpression(e);
+      return root === "steps" || root === "responseBody" || root === "statusCode";
+    } catch {
+      return false;
+    }
+  });
+}
+
 function buildRequest(
   step: ManifestStep,
   scope: ExpressionScope,
@@ -353,10 +368,7 @@ function buildRequest(
     if (p.in !== "path" && isAbsentOptionalInput(p.value, scope, optional)) continue;
     const v = resolveStrict(p.value, scope, { stepId: step.stepId, field: `parameter ${p.name}` });
     const s = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
-    if (p.in === "path") {
-      const fromInput = typeof p.value === "string" && p.value.startsWith("$inputs.");
-      path = path.replace(`{${p.name}}`, pathSegment(p.name, s, fromInput ? "INVALID_INPUT" : "UPSTREAM_ERROR"));
-    }
+    if (p.in === "path") path = path.replace(`{${p.name}}`, pathSegment(p.name, s, fromUpstream(p.value) ? "UPSTREAM_ERROR" : "INVALID_INPUT"));
     else if (p.in === "query") query[p.name] = s;
     else headers[p.name] = s;
   }

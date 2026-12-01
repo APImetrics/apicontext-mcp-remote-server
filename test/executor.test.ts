@@ -101,6 +101,19 @@ describe("executeWorkflow", () => {
     }
   });
 
+  it("names a refused input the caller's whatever the expression's spelling", async () => {
+    for (const value of ["{$inputs.monitorId}", " $inputs.monitorId ", "$inputs.monitorId#"]) {
+      const wf = workflow({
+        inputs: { type: "object", required: ["monitorId"], properties: { monitorId: { type: "string" } } },
+        steps: [step({ stepId: "getMonitor", pathTemplate: "/monitors/{id}", parameters: [{ name: "id", in: "path", value }] })],
+      });
+      const { inv, calls } = invoker(() => ok({}));
+      const env = await run(wf, { monitorId: ".." }, inv, context().ctx);
+      expect(calls, value).toHaveLength(0);
+      expect(env.error, value).toMatchObject({ code: "INVALID_INPUT" });
+    }
+  });
+
   it("calls a refused path parameter from an API response an upstream error, not the caller's input", async () => {
     const wf = workflow({
       steps: [

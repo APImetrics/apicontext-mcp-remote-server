@@ -40,6 +40,8 @@ const config = {
 } satisfies Omit<Config, "MCP_SERVER_HOST" | "serverOrigins">;
 
 const auth0Calls: URLSearchParams[] = [];
+/** While set, the fake API holds every call until it settles: tool calls stay under way. */
+let apiGate: Promise<void> | undefined;
 const CIMD_CLIENT_ID = "https://doc.example/mcp-client.json";
 
 beforeAll(async () => {
@@ -60,6 +62,7 @@ beforeAll(async () => {
       });
     }
     if (url.startsWith("https://api.example/")) {
+      if (apiGate) await apiGate;
       expect((init!.headers as Record<string, string>).authorization).toBe("Bearer upstream-access");
       return new Response(JSON.stringify({ projects: [{ access_level: "owner", project: { id: "p1", name: "Project One" } }] }), {
         headers: { "content-type": "application/json" },
@@ -621,6 +624,62 @@ describe("OAuth 2.1 authorization server", () => {
     expect(await whoami(ids[1])).toBe(404);
     expect(await whoami(ids[0])).toBe(200);
     abort.abort();
+  });
+
+  it("caps sessions in all across grants, and never closes one with a tool call under way", async () => {
+    // A server of its own with a total cap of 3, so this needs only a few sessions.
+    const small = createServer();
+    await new Promise<void>((r) => small.listen(0, r));
+    const own = `http://localhost:${(small.address() as { port: number }).port}`;
+    small.on("request", createApp({ ...config, MCP_SERVER_HOST: own, serverOrigins: [own] }, createMemoryStore(), { sessionCaps: { perGrant: 10, total: 3 } }));
+    const saved = base;
+    base = own; // login() and exchange() talk to `base`
+    try {
+      const reg = await json(await fetch(`${base}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["http://localhost:9999/cb"], token_endpoint_auth_method: "none" }) }));
+      const tokenOf = async () => {
+        const { code, verifier } = await login(reg.client_id);
+        return (await json(await exchange(reg.client_id, code, verifier))).access_token as string;
+      };
+      const [a, b] = [await tokenOf(), await tokenOf()]; // two grants, each well within its own cap
+      const post = (token: string, body: unknown, session?: string) =>
+        fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, ...(session ? { "mcp-session-id": session } : {}) },
+          body: JSON.stringify(body),
+        });
+      const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+      const open = async (token: string) => {
+        const res = await post(token, initialize);
+        await res.body?.cancel();
+        await new Promise((r) => setTimeout(r, 2));
+        return { status: res.status, id: res.headers.get("mcp-session-id")! };
+      };
+      const tool = (token: string, session: string, name = "whoami") => post(token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: {} } }, session).then((r) => r.status);
+
+      const a1 = (await open(a)).id;
+      const a2 = (await open(a)).id;
+      const b1 = (await open(b)).id;
+      const b2 = (await open(b)).id; // the fourth: over the total, so the oldest session of any grant goes
+      expect(await tool(a, a1)).toBe(404);
+      expect([await tool(a, a2), await tool(b, b1), await tool(b, b2)]).toEqual([200, 200, 200]);
+
+      // Every live session now has a tool call under way: none is closed for a new one, which is refused instead.
+      let release!: () => void;
+      apiGate = new Promise<void>((r) => (release = r));
+      const running = [tool(a, a2, "list_projects"), tool(b, b1, "list_projects"), tool(b, b2, "list_projects")];
+      await new Promise((r) => setTimeout(r, 50));
+      const refused = await post(a, initialize);
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("retry-after")).toBe("5");
+      release();
+      apiGate = undefined;
+      expect(await Promise.all(running)).toEqual([200, 200, 200]);
+      expect((await open(a)).status).toBe(200); // once they finish, there is room again
+    } finally {
+      base = saved;
+      apiGate = undefined;
+      await new Promise((r) => small.close(r));
+    }
   });
 
   it("rotates refresh tokens, and a chain of rotations keeps working", async () => {

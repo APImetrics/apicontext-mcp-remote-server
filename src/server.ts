@@ -34,7 +34,12 @@ export const MAX_SESSIONS = 1_000;
  * complete authorization server and MCP endpoint of its own: its own issuer, metadata, /mcp resource and Auth0
  * callback, with no redirect between them. The Host header picks the origin; any other host is refused (421).
  */
-export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps } = {}): express.Express {
+export function createApp(
+  config: Config,
+  store: Store,
+  deps: { cimd?: CimdDeps; sessionCaps?: { perGrant: number; total: number } } = {},
+): express.Express {
+  const caps = deps.sessionCaps ?? { perGrant: MAX_SESSIONS_PER_GRANT, total: MAX_SESSIONS };
   const app = express();
   app.set("trust proxy", config.trustProxyHops);
   app.disable("x-powered-by");
@@ -47,8 +52,10 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     /** The origin it was opened on; it is not reachable from another. */
     origin: string;
     lastSeen: number;
-    /** Requests on it still being answered, a long-lived event stream among them: such a session is in use. */
-    open: number;
+    /** POSTs on it still being answered: tool calls under way. A session with any is never closed by the caps. */
+    calls: number;
+    /** GET event streams it holds open. Closed by the caps only after idle sessions, but closable. */
+    streams: number;
   }
   const sessions = new Map<string, LiveSession>();
   const tokenRegistry = new GrantTokenRegistry();
@@ -62,27 +69,42 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
   /**
    * Live sessions are capped, per grant (MAX_SESSIONS_PER_GRANT) and in all (MAX_SESSIONS): each has its own McpServer
    * and transport, and idle ones are only swept after an hour, so a client that keeps initializing, or a user who keeps
-   * signing in (every login is a new grant), would otherwise grow the map without bound. The least recently used go
-   * first, sessions with nothing open before any still answering a request or holding an event stream; their client
-   * gets 404 and initializes again.
+   * signing in (every login is a new grant), would otherwise grow the map without bound. Beyond a cap the least
+   * recently used sessions are closed, idle ones before those holding an event stream; their client gets 404 and
+   * initializes again. A session with a tool call under way is never closed (an apply cut off part-way would leave its
+   * client with neither the result nor the rollback journal): if only such sessions are left, a new initialize is
+   * refused instead (roomForSession).
    */
-  const closeOldestBeyondCap = (grantId: string): void => {
+  const closable = (s: LiveSession): boolean => s.calls === 0;
+  const roomForSession = (grantId: string): boolean => {
+    const mine = [...sessions.values()].filter((s) => s.grantId === grantId);
+    if (mine.length >= caps.perGrant && !mine.some(closable)) return false;
+    return sessions.size < caps.total || [...sessions.values()].some(closable);
+  };
+  const closeOldestBeyondCap = (grantId: string, keep: string): void => {
     const evict = (candidates: [string, LiveSession][], cap: number): void => {
-      const order = candidates.sort(([, a], [, b]) => Number(a.open > 0) - Number(b.open > 0) || a.lastSeen - b.lastSeen);
-      for (const [id, s] of order.slice(0, Math.max(0, order.length - cap))) {
+      const excess = candidates.length - cap;
+      if (excess <= 0) return;
+      const order = candidates
+        .filter(([id, s]) => id !== keep && closable(s))
+        .sort(([, a], [, b]) => Number(a.streams > 0) - Number(b.streams > 0) || a.lastSeen - b.lastSeen);
+      for (const [id, s] of order.slice(0, excess)) {
         drop(id);
         void s.transport.close();
       }
     };
-    evict([...sessions].filter(([, s]) => s.grantId === grantId), MAX_SESSIONS_PER_GRANT);
-    evict([...sessions], MAX_SESSIONS);
+    evict([...sessions].filter(([, s]) => s.grantId === grantId), caps.perGrant);
+    evict([...sessions], caps.total);
   };
-  /** Count a request as open on its session until its response ends, and note when it was last in use. */
-  const track = (s: LiveSession, res: Response): void => {
-    s.open++;
+  /** Count a request as under way on its session until its response ends, and note when the session was last used. */
+  const track = (s: LiveSession, req: Request, res: Response): void => {
     s.lastSeen = Date.now();
+    // The client may have gone while the token was checked: then "close" has fired already and would never undo this.
+    if (res.writableEnded || res.destroyed) return;
+    const kind = req.method === "GET" ? "streams" : "calls";
+    s[kind]++;
     res.on("close", () => {
-      s.open--;
+      s[kind]--;
       s.lastSeen = Date.now();
     });
   };
@@ -153,7 +175,7 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
           notFound(res);
           return;
         }
-        track(existing, res);
+        track(existing, req, res);
         await existing.transport.handleRequest(req, res, req.body);
         return;
       }
@@ -172,15 +194,20 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
         res.status(401).json({ jsonrpc: "2.0", error: { code: -32001, message: "Grant no longer exists; sign in again" }, id: null });
         return;
       }
+      if (!roomForSession(grantId)) {
+        // Every session that a new one would replace has a tool call under way; none is closed for it.
+        res.status(503).set("retry-after", "5").json({ jsonrpc: "2.0", error: { code: -32000, message: "Too many MCP sessions are busy; try again shortly" }, id: null });
+        return;
+      }
 
       const session = new McpSession(config, provider, grantId, loaded.grant, loaded.props, tokenRegistry.acquire(grantId, loaded.props));
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
-          const live: LiveSession = { transport, session, grantId, origin: provider.origin, lastSeen: Date.now(), open: 0 };
+          const live: LiveSession = { transport, session, grantId, origin: provider.origin, lastSeen: Date.now(), calls: 0, streams: 0 };
           sessions.set(id, live);
-          track(live, res);
-          closeOldestBeyondCap(grantId);
+          track(live, req, res);
+          closeOldestBeyondCap(grantId, id);
         },
         onsessionclosed: (id) => {
           drop(id);

@@ -39,8 +39,15 @@ export class GrantTokenRegistry {
     return holder;
   }
 
-  /** Forget a grant's holder; called when its last session in this process is gone. */
+  /**
+   * Forget a grant's holder; called when its last session in this process is gone. Not while a refresh is running on
+   * it or its result is not yet saved: the rotated Auth0 refresh token lives only in the holder until then, and a new
+   * holder built from the stored props would present the old one again, which Auth0 can treat as reuse and revoke.
+   * Such a holder is kept, and the grant's next session in this process picks it up (acquire).
+   */
   release(grantId: string): void {
+    const holder = this.holders.get(grantId);
+    if (holder?.refreshing || holder?.unsaved) return;
     this.holders.delete(grantId);
   }
 }
