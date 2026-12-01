@@ -185,6 +185,14 @@ describe("OAuth 2.1 authorization server", () => {
     expect(rs).toMatchObject({ resource: `${base}/mcp`, authorization_servers: [`${base}/`] });
   });
 
+  it("sends /privacy, which the metadata names as service_documentation, to the published privacy policy", async () => {
+    const res = await fetch(`${base}/privacy`, noRedirect);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toBe("https://apicontext.com/privacy");
+    const metadata = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
+    expect(metadata.service_documentation).toBe(`${base}/privacy`);
+  });
+
   it("serves the connector icon as PNG, also as the favicon, and redirects its old address", async () => {
     for (const path of ["/icon.png", "/favicon.ico"]) {
       const res = await fetch(`${base}${path}`);
