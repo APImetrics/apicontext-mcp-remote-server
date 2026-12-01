@@ -245,6 +245,7 @@ describe("applyPlan", () => {
     // Partial: the two monitors whose id came back as ".." cannot be deleted, so resources remain.
     expect(env.status).toBe("partial");
     expect(api.calls.filter((c) => c.path.split("/").some((seg) => seg === ".." || seg === "."))).toEqual([]);
+    expect(env.error).toMatchObject({ code: "ACTION_FAILED" });
     expect(env.error?.message).toMatch(/cannot be "\.\."/);
     // The rest were still rolled back; the two monitors whose id was ".." could not be, and the result says so.
     const compensation = (env.data as any).compensation;

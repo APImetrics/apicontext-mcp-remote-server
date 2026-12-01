@@ -4,6 +4,7 @@ import { evaluateCondition, isAbsentOptionalInput, resolveStrict, type Expressio
 import { TRANSFORMS, TransformInputError } from "./transforms/registry";
 import { DERIVATIONS, DerivationInputError } from "./derived/registry";
 import type {
+  ErrorCode,
   EnvelopeWarning,
   ExecutionContext,
   JsonSchema,
@@ -326,11 +327,12 @@ async function paginate(
  * A path parameter's value as one path segment. encodeURIComponent escapes "/", "?", "#" and "%", but leaves "." and
  * ".." alone, and the URL the transport builds resolves those as dot-segments: a value of ".." would move the request
  * to a different path of the API with the same method. Empty would leave "//", another path again. All three are
- * refused; nothing the API names an id is any of them.
+ * refused; nothing the API names an id is any of them. `code` says whose value it was: the caller's input
+ * (INVALID_INPUT, the default) or something the API returned.
  */
-export function pathSegment(name: string, value: string): string {
+export function pathSegment(name: string, value: string, code: ErrorCode = "INVALID_INPUT"): string {
   if (value === "" || value === "." || value === "..") {
-    throw new WorkflowError("INVALID_INPUT", `Path parameter "${name}" cannot be ${value === "" ? "empty" : `"${value}"`}`);
+    throw new WorkflowError(code, `Path parameter "${name}" cannot be ${value === "" ? "empty" : `"${value}"`}`);
   }
   return encodeURIComponent(value);
 }
@@ -351,7 +353,10 @@ function buildRequest(
     if (p.in !== "path" && isAbsentOptionalInput(p.value, scope, optional)) continue;
     const v = resolveStrict(p.value, scope, { stepId: step.stepId, field: `parameter ${p.name}` });
     const s = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
-    if (p.in === "path") path = path.replace(`{${p.name}}`, pathSegment(p.name, s));
+    if (p.in === "path") {
+      const fromInput = typeof p.value === "string" && p.value.startsWith("$inputs.");
+      path = path.replace(`{${p.name}}`, pathSegment(p.name, s, fromInput ? "INVALID_INPUT" : "UPSTREAM_ERROR"));
+    }
     else if (p.in === "query") query[p.name] = s;
     else headers[p.name] = s;
   }

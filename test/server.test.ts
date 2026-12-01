@@ -587,6 +587,42 @@ describe("OAuth 2.1 authorization server", () => {
     expect([statuses[0], statuses[1], statuses[2]]).toEqual([404, 200, 404]);
   });
 
+  it("closes an idle session before one holding an open event stream when a grant goes over the cap", async () => {
+    const { code, verifier } = await login(clientId);
+    const token = (await json(await exchange(clientId, code, verifier))).access_token;
+    const headers = (session?: string): Record<string, string> => ({
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      ...(session ? { "mcp-session-id": session } : {}),
+    });
+    const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+    const open = async (): Promise<string> => {
+      const res = await fetch(`${base}/mcp`, { method: "POST", headers: headers(), body: JSON.stringify(initialize) });
+      await res.body?.cancel();
+      await new Promise((r) => setTimeout(r, 2));
+      return res.headers.get("mcp-session-id")!;
+    };
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_SESSIONS_PER_GRANT; i++) ids.push(await open());
+    // The oldest session holds its standalone event stream open (a GET it never finishes reading).
+    const abort = new AbortController();
+    const stream = await fetch(`${base}/mcp`, { method: "GET", headers: { ...headers(ids[0]), accept: "text/event-stream" }, signal: abort.signal });
+    expect(stream.status).toBe(200);
+    const whoami = (id: string) =>
+      fetch(`${base}/mcp`, { method: "POST", headers: headers(id), body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "whoami", arguments: {} } }) }).then((r) => r.status);
+    // Every other session is used after the stream started, so the streaming one is now the least recently used.
+    for (const id of ids.slice(1)) {
+      await new Promise((r) => setTimeout(r, 2));
+      expect(await whoami(id)).toBe(200);
+    }
+    ids.push(await open());
+    // Over the cap: the idle session used longest ago (the second) goes, not the one with its stream still open.
+    expect(await whoami(ids[1])).toBe(404);
+    expect(await whoami(ids[0])).toBe(200);
+    abort.abort();
+  });
+
   it("rotates refresh tokens, and a chain of rotations keeps working", async () => {
     const res = await refreshWith(clientId, refreshToken);
     expect(res.status).toBe(200);

@@ -20,12 +20,15 @@ import type { CimdDeps } from "./auth/cimd";
 
 /** Live MCP sessions one grant may hold at once in this process (createApp, closeOldestBeyondCap). */
 export const MAX_SESSIONS_PER_GRANT = 10;
+/** Live MCP sessions the process holds at once, across all grants. */
+export const MAX_SESSIONS = 1_000;
 
 /**
  * The HTTP server. The OAuth endpoints and metadata are the MCP SDK's handlers,
  * driven by ApimOAuthProvider; /mcp is the streamable HTTP transport, one
  * stateful transport (and McpSession) per MCP session, kept in memory and
- * dropped when the client ends the session or it goes idle.
+ * dropped when the client ends the session, it goes idle, or the session caps close it (MAX_SESSIONS_PER_GRANT,
+ * MAX_SESSIONS).
  *
  * The server answers on every origin in config.serverOrigins (e.g. mcp.apimetrics.io and mcp.apicontext.com), each a
  * complete authorization server and MCP endpoint of its own: its own issuer, metadata, /mcp resource and Auth0
@@ -44,6 +47,8 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     /** The origin it was opened on; it is not reachable from another. */
     origin: string;
     lastSeen: number;
+    /** Requests on it still being answered, a long-lived event stream among them: such a session is in use. */
+    open: number;
   }
   const sessions = new Map<string, LiveSession>();
   const tokenRegistry = new GrantTokenRegistry();
@@ -55,16 +60,31 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     tokenRegistry.release(s.grantId);
   };
   /**
-   * One grant may hold at most MAX_SESSIONS_PER_GRANT live sessions in this process: each has its own McpServer and
-   * transport, and idle ones are only swept after an hour, so a client that keeps initializing would otherwise grow the
-   * map without bound. The least recently used go first; their client gets 404 and initializes again.
+   * Live sessions are capped, per grant (MAX_SESSIONS_PER_GRANT) and in all (MAX_SESSIONS): each has its own McpServer
+   * and transport, and idle ones are only swept after an hour, so a client that keeps initializing, or a user who keeps
+   * signing in (every login is a new grant), would otherwise grow the map without bound. The least recently used go
+   * first, sessions with nothing open before any still answering a request or holding an event stream; their client
+   * gets 404 and initializes again.
    */
   const closeOldestBeyondCap = (grantId: string): void => {
-    const mine = [...sessions].filter(([, s]) => s.grantId === grantId).sort(([, a], [, b]) => a.lastSeen - b.lastSeen);
-    for (const [id, s] of mine.slice(0, Math.max(0, mine.length - MAX_SESSIONS_PER_GRANT))) {
-      drop(id);
-      void s.transport.close();
-    }
+    const evict = (candidates: [string, LiveSession][], cap: number): void => {
+      const order = candidates.sort(([, a], [, b]) => Number(a.open > 0) - Number(b.open > 0) || a.lastSeen - b.lastSeen);
+      for (const [id, s] of order.slice(0, Math.max(0, order.length - cap))) {
+        drop(id);
+        void s.transport.close();
+      }
+    };
+    evict([...sessions].filter(([, s]) => s.grantId === grantId), MAX_SESSIONS_PER_GRANT);
+    evict([...sessions], MAX_SESSIONS);
+  };
+  /** Count a request as open on its session until its response ends, and note when it was last in use. */
+  const track = (s: LiveSession, res: Response): void => {
+    s.open++;
+    s.lastSeen = Date.now();
+    res.on("close", () => {
+      s.open--;
+      s.lastSeen = Date.now();
+    });
   };
   const notFound = (res: Response): void => {
     res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null });
@@ -133,7 +153,7 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
           notFound(res);
           return;
         }
-        existing.lastSeen = Date.now();
+        track(existing, res);
         await existing.transport.handleRequest(req, res, req.body);
         return;
       }
@@ -157,7 +177,9 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
-          sessions.set(id, { transport, session, grantId, origin: provider.origin, lastSeen: Date.now() });
+          const live: LiveSession = { transport, session, grantId, origin: provider.origin, lastSeen: Date.now(), open: 0 };
+          sessions.set(id, live);
+          track(live, res);
           closeOldestBeyondCap(grantId);
         },
         onsessionclosed: (id) => {

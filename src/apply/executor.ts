@@ -187,7 +187,7 @@ export async function applyPlan(
 
     let path = route.path;
     for (const [name, ref] of Object.entries(pathParameters)) {
-      path = path.replace(`{${name}}`, pathSegment(name, String(resolveRefs(ref, responses, action.actionId))));
+      path = path.replace(`{${name}}`, pathSegment(name, String(resolveRefs(ref, responses, action.actionId)), "ACTION_FAILED"));
     }
     const req: OperationRequest = {
       operationId,

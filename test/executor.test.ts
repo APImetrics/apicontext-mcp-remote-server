@@ -101,6 +101,19 @@ describe("executeWorkflow", () => {
     }
   });
 
+  it("calls a refused path parameter from an API response an upstream error, not the caller's input", async () => {
+    const wf = workflow({
+      steps: [
+        step({ stepId: "run", method: "POST", outputs: { resultId: "$response.body#/id" } }),
+        step({ stepId: "getResult", pathTemplate: "/results/{key}", parameters: [{ name: "key", in: "path", value: "$steps.run.outputs.resultId" }] }),
+      ],
+    });
+    const { inv, calls } = invoker(() => ok({ id: ".." }));
+    const env = await run(wf, {}, inv, context().ctx);
+    expect(calls.map((c) => c.path)).toEqual(["/run"]);
+    expect(env.error).toMatchObject({ code: "UPSTREAM_ERROR" });
+  });
+
 
   it("chains steps and returns a complete envelope", async () => {
     const wf = workflow({
