@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { createHash } from "node:crypto";
-import { createApp } from "../src/server";
+import { MAX_SESSIONS_PER_GRANT, createApp } from "../src/server";
 import { createMemoryStore } from "../src/store/memory";
 import type { Store } from "../src/store/types";
 import type { Config } from "../src/config";
@@ -534,6 +534,57 @@ describe("OAuth 2.1 authorization server", () => {
       });
     expect((await call(other)).status).toBe(404);
     expect((await call(accessToken)).status).toBe(200);
+  });
+
+  it("refuses a request without a token before reading its body", async () => {
+    // Malformed JSON would be a 400 from the body parser; the 401 shows the token was checked first.
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: "{ not json",
+    });
+    expect(res.status).toBe(401);
+    // With a token, the same body is the parser's to refuse.
+    const authed = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${accessToken}` },
+      body: "{ not json",
+    });
+    expect(authed.status).toBe(400);
+  });
+
+  it(`keeps at most ${MAX_SESSIONS_PER_GRANT} live sessions per grant, closing the least recently used`, async () => {
+    // A grant of its own, so the sessions the other tests opened do not count.
+    const { code, verifier } = await login(clientId);
+    const token = (await json(await exchange(clientId, code, verifier))).access_token;
+    const post = (body: unknown, session?: string) =>
+      fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          ...(session ? { "mcp-session-id": session } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+    const whoami = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "whoami", arguments: {} } };
+    const open = async (): Promise<string> => {
+      const res = await post(initialize);
+      expect(res.status).toBe(200);
+      await res.body?.cancel();
+      await new Promise((r) => setTimeout(r, 2)); // so their last use is strictly in this order
+      return res.headers.get("mcp-session-id")!;
+    };
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_SESSIONS_PER_GRANT; i++) ids.push(await open());
+    // Using the second session makes it the most recently used; two more then close the first and the third.
+    expect((await post(whoami, ids[1])).status).toBe(200);
+    ids.push(await open(), await open());
+    const statuses = await Promise.all(ids.map(async (id) => (await post(whoami, id)).status));
+    expect(statuses.filter((s) => s === 200)).toHaveLength(MAX_SESSIONS_PER_GRANT);
+    expect([statuses[0], statuses[1], statuses[2]]).toEqual([404, 200, 404]);
   });
 
   it("rotates refresh tokens, and a chain of rotations keeps working", async () => {

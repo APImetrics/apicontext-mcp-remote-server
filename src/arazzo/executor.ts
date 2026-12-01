@@ -322,6 +322,19 @@ async function paginate(
   return { status: last.status, body: setPointer(last.body, spec.itemsPointer, all) };
 }
 
+/**
+ * A path parameter's value as one path segment. encodeURIComponent escapes "/", "?", "#" and "%", but leaves "." and
+ * ".." alone, and the URL the transport builds resolves those as dot-segments: a value of ".." would move the request
+ * to a different path of the API with the same method. Empty would leave "//", another path again. All three are
+ * refused; nothing the API names an id is any of them.
+ */
+export function pathSegment(name: string, value: string): string {
+  if (value === "" || value === "." || value === "..") {
+    throw new WorkflowError("INVALID_INPUT", `Path parameter "${name}" cannot be ${value === "" ? "empty" : `"${value}"`}`);
+  }
+  return encodeURIComponent(value);
+}
+
 function buildRequest(
   step: ManifestStep,
   scope: ExpressionScope,
@@ -338,7 +351,7 @@ function buildRequest(
     if (p.in !== "path" && isAbsentOptionalInput(p.value, scope, optional)) continue;
     const v = resolveStrict(p.value, scope, { stepId: step.stepId, field: `parameter ${p.name}` });
     const s = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v);
-    if (p.in === "path") path = path.replace(`{${p.name}}`, encodeURIComponent(s));
+    if (p.in === "path") path = path.replace(`{${p.name}}`, pathSegment(p.name, s));
     else if (p.in === "query") query[p.name] = s;
     else headers[p.name] = s;
   }

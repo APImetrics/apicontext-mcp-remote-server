@@ -18,6 +18,9 @@ import { createMemoryStore } from "./store/memory";
 import { createFirestoreStore } from "./store/firestore";
 import type { CimdDeps } from "./auth/cimd";
 
+/** Live MCP sessions one grant may hold at once in this process (createApp, closeOldestBeyondCap). */
+export const MAX_SESSIONS_PER_GRANT = 10;
+
 /**
  * The HTTP server. The OAuth endpoints and metadata are the MCP SDK's handlers,
  * driven by ApimOAuthProvider; /mcp is the streamable HTTP transport, one
@@ -50,6 +53,18 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     sessions.delete(id);
     for (const other of sessions.values()) if (other.grantId === s.grantId) return;
     tokenRegistry.release(s.grantId);
+  };
+  /**
+   * One grant may hold at most MAX_SESSIONS_PER_GRANT live sessions in this process: each has its own McpServer and
+   * transport, and idle ones are only swept after an hour, so a client that keeps initializing would otherwise grow the
+   * map without bound. The least recently used go first; their client gets 404 and initializes again.
+   */
+  const closeOldestBeyondCap = (grantId: string): void => {
+    const mine = [...sessions].filter(([, s]) => s.grantId === grantId).sort(([, a], [, b]) => a.lastSeen - b.lastSeen);
+    for (const [id, s] of mine.slice(0, Math.max(0, mine.length - MAX_SESSIONS_PER_GRANT))) {
+      drop(id);
+      void s.transport.close();
+    }
   };
   const notFound = (res: Response): void => {
     res.status(404).json({ jsonrpc: "2.0", error: { code: -32001, message: "Session not found" }, id: null });
@@ -105,7 +120,9 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
 
     const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });
 
-    r.all("/mcp", express.json({ limit: "4mb" }), bearer, async (req: Request, res: Response) => {
+    // The token is checked before the body is read: requireBearerAuth needs only the headers, and nobody without a
+    // token gets the server to parse (or decompress) a body.
+    r.all("/mcp", bearer, express.json({ limit: "4mb" }), async (req: Request, res: Response) => {
       const grantId = req.auth?.extra?.grantId;
       const sessionId = req.header("mcp-session-id");
       const existing = sessionId ? sessions.get(sessionId) : undefined;
@@ -141,6 +158,7 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (id) => {
           sessions.set(id, { transport, session, grantId, origin: provider.origin, lastSeen: Date.now() });
+          closeOldestBeyondCap(grantId);
         },
         onsessionclosed: (id) => {
           drop(id);

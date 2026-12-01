@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { executeWorkflow } from "../src/arazzo/executor";
+import { executeWorkflow, pathSegment } from "../src/arazzo/executor";
 import { TransportError } from "../src/arazzo/errors";
 import { DEFAULT_LIMITS } from "../src/arazzo/limits";
 import type {
@@ -77,7 +77,31 @@ const run = (wf: ManifestWorkflow, inputs: Record<string, unknown>, inv: Operati
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
+describe("pathSegment", () => {
+  it("encodes a path parameter as one segment, refusing the values that would change the path", () => {
+    expect(pathSegment("id", "m 1/../x?y#z")).toBe("m%201%2F..%2Fx%3Fy%23z");
+    expect(pathSegment("id", "...")).toBe("...");
+    expect(pathSegment("id", "%2e%2e")).toBe("%252e%252e");
+    for (const bad of ["", ".", ".."]) expect(() => pathSegment("id", bad)).toThrow(/Path parameter "id" cannot be/);
+  });
+});
+
 describe("executeWorkflow", () => {
+  it("refuses a path parameter of .. without making any request", async () => {
+    const wf = workflow({
+      inputs: { type: "object", required: ["monitorId"], properties: { monitorId: { type: "string" } } },
+      steps: [step({ stepId: "getMonitor", pathTemplate: "/monitors/{id}", parameters: [{ name: "id", in: "path", value: "$inputs.monitorId" }] })],
+    });
+    for (const monitorId of ["..", ".", ""]) {
+      const { inv, calls } = invoker(() => ok({}));
+      const env = await run(wf, { monitorId }, inv, context().ctx);
+      expect(calls).toHaveLength(0);
+      expect(env.status).toBe("error");
+      expect(env.error).toMatchObject({ code: "INVALID_INPUT" });
+    }
+  });
+
+
   it("chains steps and returns a complete envelope", async () => {
     const wf = workflow({
       inputs: { type: "object", required: ["monitorId"], properties: { monitorId: { type: "string" } } },
