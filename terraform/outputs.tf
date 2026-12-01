@@ -1,6 +1,11 @@
 output "service_url" {
-  description = "Where the MCP server is (after the first deploy.sh release; before that the placeholder image answers). MCP clients connect to this plus /mcp."
-  value       = "https://${local.env.domain}"
+  description = "Where the MCP server is, at its canonical domain (after the first deploy.sh release; before that the placeholder image answers). MCP clients connect to this plus /mcp."
+  value       = local.mcp_server_host
+}
+
+output "service_urls" {
+  description = "Every address the MCP server answers on, canonical first; each is a complete MCP endpoint (plus /mcp)."
+  value       = local.mcp_server_hosts
 }
 
 output "load_balancer_ip" {
@@ -8,9 +13,9 @@ output "load_balancer_ip" {
   value       = google_compute_global_address.lb.address
 }
 
-output "dns_record" {
-  description = "The A record dns.tf keeps in Cloudflare: DNS only (grey cloud), so Google can validate and issue the certificate."
-  value       = "A  ${cloudflare_dns_record.mcp.name}  ->  ${cloudflare_dns_record.mcp.content}"
+output "dns_records" {
+  description = "The A records dns.tf keeps in Cloudflare: DNS only (grey cloud), so Google can validate and issue the certificates."
+  value       = [for zone in sort(keys(cloudflare_dns_record.mcp)) : "A  ${cloudflare_dns_record.mcp[zone].name}  ->  ${cloudflare_dns_record.mcp[zone].content}"]
 }
 
 output "runtime_service_account" {

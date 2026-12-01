@@ -4,7 +4,7 @@
 #   3. the secrets: the Auth0 client secret, the grant encryption key
 #   4. Firestore: a Native-mode database for OAuth clients, grants, tokens and sessions, expiring by TTL
 #   5. the Cloud Run service: one always-on copy, reading the secrets, open to the internet (it does its own OAuth)
-#   6. the public address: a global HTTPS load balancer on the environment's domain with a Google-managed certificate
+#   6. the public address: a global HTTPS load balancer on the environment's domains, a Google-managed certificate each
 #   7. who may release new versions with deploy.sh, and the GitHub Actions identity that releases the environment's
 #      branch (develop → QC, main → prod)
 # Which environment is the Terraform workspace: the per-environment settings (local.env) are in environments.tf.
@@ -22,7 +22,9 @@ data "google_project" "this" {
 
 locals {
   compute_default_sa = "serviceAccount:${data.google_project.this.number}-compute@developer.gserviceaccount.com"
-  mcp_server_host    = "https://${local.env.domain}"
+  # The canonical origin, and every origin the server answers on (canonical first): environments.tf `domains`
+  mcp_server_host  = "https://${local.env.domains[0]}"
+  mcp_server_hosts = [for d in local.env.domains : "https://${d}"]
   # Always true now that github_repository is fixed in environments.tf; the counts in 7b are kept so the resource
   # addresses ([0]) in QC's existing state do not move.
   github_releases = local.github_repository != ""
@@ -164,8 +166,9 @@ resource "google_project_iam_member" "build" {
 resource "google_cloud_run_v2_service" "mcp" {
   name     = local.env.service_name
   location = local.env.region
-  # Only the load balancer (step 6) may reach the service, so local.env.domain is the one address it answers on: the OAuth
-  # redirect URIs and the MCP server metadata are built from MCP_SERVER_HOST and must match what clients connect to.
+  # Only the load balancer (step 6) may reach the service, so the environment's domains are the only addresses it is
+  # reached on. The server answers on each name in MCP_SERVER_HOSTS as a complete OAuth/MCP endpoint of its own (issuer,
+  # metadata, redirect URIs built from the Host the client used) and refuses any other.
   ingress             = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
   deletion_protection = false # nothing is stored in the service itself
 
@@ -199,7 +202,7 @@ resource "google_cloud_run_v2_service" "mcp" {
         container_port = 8080
       }
 
-      # The same settings as `vars` in ../wrangler.jsonc, with the host derived from local.env.domain
+      # The same settings as `vars` in ../wrangler.jsonc, with the hosts derived from local.env.domains
       env {
         name  = "AUTH0_DOMAIN"
         value = local.env.auth0_domain
@@ -219,6 +222,10 @@ resource "google_cloud_run_v2_service" "mcp" {
       env {
         name  = "MCP_SERVER_HOST"
         value = local.mcp_server_host
+      }
+      env {
+        name  = "MCP_SERVER_HOSTS"
+        value = join(",", local.mcp_server_hosts)
       }
       env {
         name  = "FIRESTORE_DATABASE"
@@ -279,11 +286,11 @@ resource "google_cloud_run_v2_service_iam_member" "public" {
   member   = "allUsers"
 }
 
-# ---------- 6. The public address: a load balancer on local.env.domain ----------
+# ---------- 6. The public address: a load balancer on the environment's domains ----------
 # Cloud Run cannot map a domain itself in this region, so: a fixed public address, a global HTTPS load balancer that
-# forwards to the service, and a certificate Google issues and renews once the domain's DNS points at the address.
-# Port 80 just redirects to https. The certificate is validated by the name resolving to this address, so the
-# Cloudflare record (dns.tf) must be DNS only (grey cloud), not proxied.
+# forwards to the service, and certificates Google issues and renews once each domain's DNS points at the address.
+# Port 80 just redirects to https. A certificate is validated by its name resolving to this address, so the
+# Cloudflare records (dns.tf) must be DNS only (grey cloud), not proxied.
 resource "google_compute_global_address" "lb" {
   name       = "${local.env.service_name}-lb"
   depends_on = [google_project_service.apis]
@@ -311,18 +318,37 @@ resource "google_compute_url_map" "https" {
   default_service = google_compute_backend_service.mcp.id
 }
 
+# The canonical domain's certificate, ACTIVE in both environments. A managed certificate's domains cannot change in
+# place: any change replaces it, and the replacement serves nothing until Google has issued it again (a TLS outage).
+# So the other domains get certificates of their own (below), and this one is left exactly as it is.
 resource "google_compute_managed_ssl_certificate" "mcp" {
   name = "${local.env.service_name}-cert"
   managed {
-    domains = [local.env.domain]
+    domains = [local.env.domains[0]]
   }
   depends_on = [google_project_service.apis] # nothing else it references leads back to enabling the Compute API
 }
 
+# One certificate per other domain, keyed by zone as the DNS records are (e.g. apicontext-mcp-prod-cert-apicontext-com).
+# Each stays PROVISIONING until its DNS record (dns.tf) points at the load balancer, without affecting the others.
+resource "google_compute_managed_ssl_certificate" "alias" {
+  for_each = { for zone, domain in local.domains_by_zone : zone => domain if zone != local.canonical_zone }
+  name     = "${local.env.service_name}-cert-${replace(each.key, ".", "-")}"
+  managed {
+    domains = [each.value]
+  }
+  depends_on = [google_project_service.apis]
+}
+
 resource "google_compute_target_https_proxy" "mcp" {
-  name             = "${local.env.service_name}-https-proxy"
-  url_map          = google_compute_url_map.https.id
-  ssl_certificates = [google_compute_managed_ssl_certificate.mcp.id]
+  name    = "${local.env.service_name}-https-proxy"
+  url_map = google_compute_url_map.https.id
+  # The canonical certificate first: the load balancer serves the first one to a client that names no host it has a
+  # certificate for.
+  ssl_certificates = concat(
+    [google_compute_managed_ssl_certificate.mcp.id],
+    [for zone in sort(keys(google_compute_managed_ssl_certificate.alias)) : google_compute_managed_ssl_certificate.alias[zone].id],
+  )
 }
 
 resource "google_compute_global_forwarding_rule" "https" {
