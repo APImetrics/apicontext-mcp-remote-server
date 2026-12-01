@@ -512,6 +512,11 @@ describe("OAuth 2.1 authorization server", () => {
     expect(await call(2, "whoami")).toMatchObject({ userId: "auth0|u1", email: "u1@example.com", project: null });
     expect(await call(3, "select_project", { projectId: "p1" })).toMatch(/Active project: Project One/);
 
+    // Arguments beyond MAX_TOOL_INPUT_ELEMENTS are refused before any schema sees them.
+    const huge = await init(accessToken, { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "find_monitoring_resources", arguments: { query: Array.from({ length: 6_000 }, () => "x") } } }, sessionId);
+    expect(huge.status).toBe(200);
+    expect(await parseResult(huge)).toMatch(/more than the maximum of 5000 elements/);
+
     // A new session on the same grant (as after a restart) starts with the project already selected.
     const second = await init(accessToken, initialize);
     const sessionId2 = second.headers.get("mcp-session-id")!;

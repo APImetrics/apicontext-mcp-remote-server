@@ -8,6 +8,14 @@ import { registerDiscoveryTools } from "./discoveryTools";
 import { registerWorkflowTools } from "./workflowTools";
 import { registerApplyTools } from "./applyTools";
 
+/**
+ * Most array elements and object members one tools/call's arguments may hold, counted before any schema runs, so a
+ * huge payload is refused cheaply rather than validated element by element. The largest real input, a full
+ * brand_market_monitoring_setup plan (20 markets of 10 journeys), is about 900; a few lists of 1,000 ids stay well
+ * within it too.
+ */
+export const MAX_TOOL_INPUT_ELEMENTS = 5_000;
+
 export const SERVER_VERSION = "0.5.0";
 
 /** What the session tools need from a session (src/mcp/coreTools.ts). */
@@ -72,7 +80,7 @@ export class McpSession implements CoreSession {
       websiteUrl: "https://apicontext.com",
       // On the origin the session was opened on, which is where the client already connects.
       icons: [{ src: `${provider.origin}/icon.png`, mimeType: "image/png", sizes: ["400x400"] }],
-    });
+    }, { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS });
 
     const api = new ApiClient(env, tokens, {
       persist: (t) => provider.saveProps(grantId, { ...props, accessToken: t.accessToken, refreshToken: t.refreshToken, expiresAt: t.expiresAt }),
