@@ -88,9 +88,9 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
     res.redirect(301, "/icon.png");
   });
 
-  // The connector's privacy policy is APIcontext's published one. /privacy stays the address the OAuth metadata names
-  // (service_documentation) and connector listings link to, so the policy can move without a metadata change. A 302,
-  // not a 301, so browsers do not remember the target if it moves.
+  // The connector's privacy policy is APIcontext's published one (the metadata names it directly as op_policy_uri).
+  // /privacy is kept for anyone following the address the server used to serve, including the metadata's
+  // service_documentation. A 302, not a 301, so browsers do not remember the target if the policy moves.
   r.get("/privacy", (_req, res) => {
     res.redirect(302, PRIVACY_POLICY_URL);
   });
