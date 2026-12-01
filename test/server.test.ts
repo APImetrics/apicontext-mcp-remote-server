@@ -675,6 +675,16 @@ describe("OAuth 2.1 authorization server", () => {
       apiGate = undefined;
       expect(await Promise.all(running)).toEqual([200, 200, 200]);
       expect((await open(a)).status).toBe(200); // once they finish, there is room again
+
+      // A burst of initializes ends within the cap. (This does not force the race that pending reservations close, where
+      // initializes are admitted faster than they finish: here each finishes, and becomes closable, almost at once.)
+      const burst = await Promise.all(Array.from({ length: 6 }, () => post(b, initialize)));
+      const admitted = burst.filter((r) => r.status === 200).map((r) => r.headers.get("mcp-session-id")!);
+      expect(burst.map((r) => r.status).every((s) => s === 200 || s === 503)).toBe(true);
+      await Promise.all(burst.map((r) => r.body?.cancel()));
+      const all = [a2, b1, b2, ...admitted];
+      const alive = (await Promise.all(all.map((id) => tool(id === a2 ? a : b, id).catch(() => 0)))).filter((st) => st === 200);
+      expect(alive.length).toBeLessThanOrEqual(3);
     } finally {
       base = saved;
       apiGate = undefined;

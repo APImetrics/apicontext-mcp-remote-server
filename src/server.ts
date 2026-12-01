@@ -76,10 +76,34 @@ export function createApp(
    * refused instead (roomForSession).
    */
   const closable = (s: LiveSession): boolean => s.calls === 0;
+  /**
+   * Initializations admitted but not yet in `sessions`, in all and per grant. They count against the caps, so a burst
+   * of concurrent initializes cannot all pass before any is counted.
+   */
+  const pending = { total: 0, byGrant: new Map<string, number>() };
+  /**
+   * Room for one more session if, after every closable session were closed, live and pending sessions would still be
+   * under each cap: a closable session can make room for one newcomer, a busy one for none.
+   */
   const roomForSession = (grantId: string): boolean => {
-    const mine = [...sessions.values()].filter((s) => s.grantId === grantId);
-    if (mine.length >= caps.perGrant && !mine.some(closable)) return false;
-    return sessions.size < caps.total || [...sessions.values()].some(closable);
+    const all = [...sessions.values()];
+    const mine = all.filter((s) => s.grantId === grantId);
+    const fits = (live: LiveSession[], waiting: number, cap: number) => live.length + waiting - live.filter(closable).length < cap;
+    return fits(mine, pending.byGrant.get(grantId) ?? 0, caps.perGrant) && fits(all, pending.total, caps.total);
+  };
+  /** Count an admitted initialization as pending; the returned function, called once, stops counting it. */
+  const reserve = (grantId: string): (() => void) => {
+    pending.total++;
+    pending.byGrant.set(grantId, (pending.byGrant.get(grantId) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      pending.total--;
+      const left = (pending.byGrant.get(grantId) ?? 1) - 1;
+      if (left) pending.byGrant.set(grantId, left);
+      else pending.byGrant.delete(grantId);
+    };
   };
   const closeOldestBeyondCap = (grantId: string, keep: string): void => {
     const evict = (candidates: [string, LiveSession][], cap: number): void => {
@@ -199,6 +223,9 @@ export function createApp(
         res.status(503).set("retry-after", "5").json({ jsonrpc: "2.0", error: { code: -32000, message: "Too many MCP sessions are busy; try again shortly" }, id: null });
         return;
       }
+      // Pending until the session is in `sessions`, or until this request ends without one (a failed initialize).
+      const unreserve = reserve(grantId);
+      res.on("close", unreserve);
 
       const session = new McpSession(config, provider, grantId, loaded.grant, loaded.props, tokenRegistry.acquire(grantId, loaded.props));
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
@@ -206,6 +233,7 @@ export function createApp(
         onsessioninitialized: (id) => {
           const live: LiveSession = { transport, session, grantId, origin: provider.origin, lastSeen: Date.now(), calls: 0, streams: 0 };
           sessions.set(id, live);
+          unreserve();
           track(live, req, res);
           closeOldestBeyondCap(grantId, id);
         },
@@ -246,7 +274,9 @@ export function createApp(
   const sweeper = setInterval(() => {
     const cutoff = Date.now() - idleMs;
     for (const [id, s] of sessions) {
-      if (s.lastSeen < cutoff) {
+      // Never mid-call. A session holding only an event stream it has not used for an hour is swept; its client
+      // reconnects.
+      if (s.lastSeen < cutoff && closable(s)) {
         drop(id);
         void s.transport.close();
       }

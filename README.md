@@ -308,7 +308,7 @@ later, is a replay and revokes the grant, so the successor and every access toke
 signs in again; revoking a refresh token at `/revoke` ends the grant the same way. Live MCP sessions are kept in the
 process, at most 10 per grant and 1,000 in all: beyond that the least recently used are closed, idle ones before
 those holding an event stream, and never one with a tool call under way (if only those are left, a new session gets
-503), so the service runs as one copy; a client whose session is gone after a restart gets 404 and re- initializes,
+503), so the service runs as one copy; a client whose session is gone after a restart gets 404 and re-initializes,
 with its project still selected because that lives on the grant. A session id is only honoured with a token of the
 grant that opened it. Sessions on the same grant share one set of Auth0 tokens and one refresh at a time, and the
 rotated refresh token is saved before the tool call that triggered the refresh completes.
