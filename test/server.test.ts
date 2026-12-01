@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { createHash } from "node:crypto";
 import { MAX_SESSIONS_PER_GRANT, createApp } from "../src/server";
+import { GrantTokenRegistry } from "../src/mcp/session";
 import { createMemoryStore } from "../src/store/memory";
 import type { Store } from "../src/store/types";
 import type { Config } from "../src/config";
@@ -631,7 +632,8 @@ describe("OAuth 2.1 authorization server", () => {
     const small = createServer();
     await new Promise<void>((r) => small.listen(0, r));
     const own = `http://localhost:${(small.address() as { port: number }).port}`;
-    small.on("request", createApp({ ...config, MCP_SERVER_HOST: own, serverOrigins: [own] }, createMemoryStore(), { sessionCaps: { perGrant: 10, total: 3 } }));
+    const registry = new GrantTokenRegistry();
+    small.on("request", createApp({ ...config, MCP_SERVER_HOST: own, serverOrigins: [own] }, createMemoryStore(), { sessionCaps: { perGrant: 10, total: 3 }, tokenRegistry: registry }));
     const saved = base;
     base = own; // login() and exchange() talk to `base`
     try {
@@ -655,6 +657,14 @@ describe("OAuth 2.1 authorization server", () => {
         return { status: res.status, id: res.headers.get("mcp-session-id")! };
       };
       const tool = (token: string, session: string, name = "whoami") => post(token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: {} } }, session).then((r) => r.status);
+
+      // A first request that is not an initialize makes no session; the token holder it acquired is let go again.
+      const lone = await tokenOf();
+      const stray = await post(lone, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami", arguments: {} } });
+      expect(stray.status).toBe(400);
+      await stray.body?.cancel();
+      await new Promise((r) => setTimeout(r, 20));
+      expect((registry as unknown as { holders: Map<string, unknown> }).holders.size).toBe(0);
 
       const a1 = (await open(a)).id;
       const a2 = (await open(a)).id;

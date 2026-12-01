@@ -37,7 +37,7 @@ export const MAX_SESSIONS = 1_000;
 export function createApp(
   config: Config,
   store: Store,
-  deps: { cimd?: CimdDeps; sessionCaps?: { perGrant: number; total: number } } = {},
+  deps: { cimd?: CimdDeps; sessionCaps?: { perGrant: number; total: number }; tokenRegistry?: GrantTokenRegistry } = {},
 ): express.Express {
   const caps = deps.sessionCaps ?? { perGrant: MAX_SESSIONS_PER_GRANT, total: MAX_SESSIONS };
   const app = express();
@@ -58,7 +58,7 @@ export function createApp(
     streams: number;
   }
   const sessions = new Map<string, LiveSession>();
-  const tokenRegistry = new GrantTokenRegistry();
+  const tokenRegistry = deps.tokenRegistry ?? new GrantTokenRegistry();
   const drop = (id: string): void => {
     const s = sessions.get(id);
     if (!s) return;
@@ -225,7 +225,15 @@ export function createApp(
       }
       // Pending until the session is in `sessions`, or until this request ends without one (a failed initialize).
       const unreserve = reserve(grantId);
-      res.on("close", unreserve);
+      let initialized = false;
+      res.on("close", () => {
+        unreserve();
+        // A failed initialize made no session, so no drop() will release the token holder it acquired: release it
+        // here, unless the grant still has a live session or another initialize pending (they share the holder).
+        if (!initialized && !pending.byGrant.has(grantId) && ![...sessions.values()].some((s) => s.grantId === grantId)) {
+          tokenRegistry.release(grantId);
+        }
+      });
 
       const session = new McpSession(config, provider, grantId, loaded.grant, loaded.props, tokenRegistry.acquire(grantId, loaded.props));
       const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
@@ -233,6 +241,7 @@ export function createApp(
         onsessioninitialized: (id) => {
           const live: LiveSession = { transport, session, grantId, origin: provider.origin, lastSeen: Date.now(), calls: 0, streams: 0 };
           sessions.set(id, live);
+          initialized = true;
           unreserve();
           track(live, req, res);
           closeOldestBeyondCap(grantId, id);
