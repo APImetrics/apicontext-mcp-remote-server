@@ -191,6 +191,7 @@ describe("OAuth 2.1 authorization server", () => {
     expect(res.headers.get("location")).toBe("https://apicontext.com/privacy");
     const metadata = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
     expect(metadata.service_documentation).toBe(`${base}/privacy`);
+    expect(metadata.op_policy_uri).toBe("https://apicontext.com/privacy");
   });
 
   it("serves the connector icon as PNG, also as the favicon, and redirects its old address", async () => {

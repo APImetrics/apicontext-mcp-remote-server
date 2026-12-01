@@ -98,5 +98,5 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
   return r;
 }
 
-/** APIcontext's published privacy policy, which covers this connector. */
+/** APIcontext's published privacy policy: what /privacy redirects to, and the metadata's op_policy_uri. */
 export const PRIVACY_POLICY_URL = "https://apicontext.com/privacy";
