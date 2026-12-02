@@ -11,7 +11,7 @@ import { rateLimit, type RateLimitRequestHandler } from "express-rate-limit";
 import { TooManyRequestsError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import { hostKey, loadConfig, type Config } from "./config";
 import { ApimOAuthProvider } from "./auth/provider";
-import { authRouter } from "./auth/handler";
+import { PRIVACY_POLICY_URL, authRouter } from "./auth/handler";
 import { GrantTokenRegistry, McpSession } from "./mcp/session";
 import type { Store } from "./store/types";
 import { createMemoryStore } from "./store/memory";
@@ -95,6 +95,8 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     const oauthMetadata = {
       ...createOAuthMetadata({ provider, issuerUrl: issuer, serviceDocumentationUrl }),
       client_id_metadata_document_supported: true,
+      // RFC 8414's field for the policy clients should show the user; createOAuthMetadata has no option for it.
+      op_policy_uri: PRIVACY_POLICY_URL,
     };
     r.use("/authorize", limits["/authorize"], authorizationHandler({ provider, rateLimit: false }));
     r.use("/token", corsBeforeLimit, limits["/token"], tokenHandler({ provider, rateLimit: false }));

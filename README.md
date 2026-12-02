@@ -252,7 +252,7 @@ Before submitting to the Claude Connectors Directory, fill in:
 | Description (≤2,000 chars) | Draft from the Tool surface section above |
 | Categories | Developer tools · Monitoring / Observability |
 | Setup instructions | "Add `https://mcp.apimetrics.io/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apimetrics.io`) |
-| Privacy policy | `/privacy` is a **placeholder** — replace with the published policy URL |
+| Privacy policy | https://apicontext.com/privacy, the published policy: `/privacy` redirects there and the metadata names it as `op_policy_uri` (`PRIVACY_POLICY_URL`, `src/auth/handler.ts`). Confirm it covers the connector (encrypted tokens kept in Firestore up to 30 days after last use) |
 | Support contact | support@apicontext.com (confirm) |
 | Icon | `/icon.png`: the APImetrics mark, 400×400 PNG (confirm it is the mark to list under) |
 | Screenshots | recent_failures → result_detail → run_and_collect flow |
