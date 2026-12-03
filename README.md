@@ -253,7 +253,7 @@ Before submitting to the Claude Connectors Directory, fill in:
 | Categories | Developer tools · Monitoring / Observability |
 | Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIContext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apicontext.com`). Listings and setup text name only the apicontext.com address |
 | Privacy policy | `https://mcp.apicontext.com/privacy`: the connector's privacy notice (`src/auth/privacy.ts`; what the server stores, for how long, what it logs and what it returns), which links the published policy https://apicontext.com/privacy (the metadata's `op_policy_uri`) and the terms https://apicontext.com/tos. Keep the notice in step with the code it describes |
-| Support contact | support@apicontext.com (confirm) |
+| Support contact | https://apicontext.com/support (the support portal defines the channels; APIContext links there rather than naming an address) |
 | Icon | `/icon.png`: the APImetrics mark, 400×400 PNG (confirm it is the mark to list under) |
 | Screenshots | recent_failures → result_detail → run_and_collect flow |
 

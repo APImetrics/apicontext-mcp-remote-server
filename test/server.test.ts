@@ -193,7 +193,8 @@ describe("OAuth 2.1 authorization server", () => {
     expect(html).toContain("APIContext MCP server: privacy notice");
     expect(html).toContain('href="https://apicontext.com/privacy"');
     expect(html).toContain('href="https://apicontext.com/tos"');
-    expect(html).not.toMatch(/placeholder/i);
+    expect(html).toContain('href="https://apicontext.com/support"');
+    expect(html).not.toMatch(/placeholder|support@/i);
     const metadata = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
     expect(metadata.service_documentation).toBe(`${base}/privacy`);
     expect(metadata.op_policy_uri).toBe("https://apicontext.com/privacy");

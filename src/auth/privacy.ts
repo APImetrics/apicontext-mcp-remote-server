@@ -6,6 +6,8 @@
  * src/apply/executor.ts; what tools return: workflows/*.arazzo.yaml; hosting: terraform/environments.tf).
  */
 export const PRIVACY_NOTICE_UPDATED = "December 2, 2026";
+/** The support portal, which defines the support channels; APIContext links here rather than naming an address. */
+export const SUPPORT_URL = "https://apicontext.com/support";
 
 export function privacyNoticeHtml(policyUrl: string, termsUrl: string): string {
   return `<!doctype html>
@@ -66,7 +68,7 @@ contain your tokens, passwords, or the bodies or headers of requests and respons
 
 <h2>Disconnecting</h2>
 <p>Remove the APIContext connector in your assistant to stop it using the connection. The stored connection then
-expires 30 days after its last use. To have it deleted sooner, or for any other privacy question or request, contact
-<a href="mailto:support@apicontext.com">support@apicontext.com</a>.</p>
+expires 30 days after its last use. To have it deleted sooner, or for any other privacy question or request,
+<a href="${SUPPORT_URL}">contact support</a>.</p>
 </body></html>`;
 }
