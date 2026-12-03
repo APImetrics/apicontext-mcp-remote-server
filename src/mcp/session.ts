@@ -68,7 +68,7 @@ export class McpSession implements CoreSession {
     this.server = new McpServer({
       name: "apicontext-mcp",
       version: SERVER_VERSION,
-      title: "APIcontext",
+      title: "APIContext",
       websiteUrl: "https://apicontext.com",
       // On the origin the session was opened on, which is where the client already connects.
       icons: [{ src: `${provider.origin}/icon.png`, mimeType: "image/png", sizes: ["400x400"] }],

@@ -2,6 +2,7 @@ import express, { Router, type RequestHandler } from "express";
 import type { ApimOAuthProvider } from "./provider";
 import { LoginError } from "./provider";
 import { ICON_PNG } from "./icon";
+import { privacyNoticeHtml } from "./privacy";
 
 /**
  * The human-facing pages of one origin (src/server.ts makes one per origin and passes the /consent rate limiter, which
@@ -74,7 +75,7 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
 
   // Basic landing page (helps humans who open the host directly).
   r.get("/", (_req, res) => {
-    res.type("text").send("APIcontext MCP server. Connect an MCP client to /mcp. Privacy: /privacy");
+    res.type("text").send("APIContext MCP server. Connect an MCP client to /mcp. Privacy: /privacy");
   });
 
   // Connector icon, named in the MCP server's implementation info; also the favicon, for clients that show the host's.
@@ -88,15 +89,17 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
     res.redirect(301, "/icon.png");
   });
 
-  // The connector's privacy policy is APIcontext's published one (the metadata names it directly as op_policy_uri).
-  // /privacy is kept for anyone following the address the server used to serve, including the metadata's
-  // service_documentation. A 302, not a 301, so browsers do not remember the target if the policy moves.
+  // The connector's privacy notice (src/auth/privacy.ts): what this server stores, logs and returns, supplementing
+  // APIContext's published policy (the metadata's op_policy_uri), which does not describe the connector. Named by the
+  // metadata as service_documentation and linked from directory listings.
   r.get("/privacy", (_req, res) => {
-    res.redirect(302, PRIVACY_POLICY_URL);
+    res.set("cache-control", "public, max-age=3600").type("html").send(privacyNoticeHtml(PRIVACY_POLICY_URL, TERMS_URL));
   });
 
   return r;
 }
 
-/** APIcontext's published privacy policy: what /privacy redirects to, and the metadata's op_policy_uri. */
+/** APIContext's published privacy policy: linked from /privacy, and the metadata's op_policy_uri. */
 export const PRIVACY_POLICY_URL = "https://apicontext.com/privacy";
+/** APIContext's published terms of service, linked from /privacy (the policy names this address). */
+export const TERMS_URL = "https://apicontext.com/tos";

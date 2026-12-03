@@ -34,7 +34,7 @@ const RETRY_STATUSES = new Set([502, 503, 504]);
 const TRANSPORT_RETRIES = 2;
 
 /**
- * APIcontext transport. Mirrors the web app's fetch.js: Bearer auth, the
+ * APIContext transport. Mirrors the web app's fetch.js: Bearer auth, the
  * Apimetrics-Project-Id header, and a small retry on gateway errors. Enforces
  * the caller's abort signal and response-size cap. Knows nothing about which
  * workflow (if any) is calling it.

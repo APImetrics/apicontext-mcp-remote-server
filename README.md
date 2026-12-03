@@ -1,6 +1,6 @@
-# APIcontext Remote MCP Server
+# APIContext Remote MCP Server
 
-A small **workflow execution platform** that exposes the APImetrics / APIcontext
+A small **workflow execution platform** that exposes the APImetrics / APIContext
 API to MCP clients (Claude, Cursor, …) as curated, outcome-based tools. Clients
 sign in through **Auth0 Universal Login** — no API keys. Each tool is an
 **[Arazzo](https://spec.openapis.org/arazzo/latest.html) workflow** compiled at
@@ -8,7 +8,7 @@ build time against a pinned OpenAPI snapshot.
 
 > **Acceptance criterion:** a valid, supported `.arazzo.yaml` referencing
 > operations in the pinned OpenAPI document produces a correctly described MCP
-> tool that executes against APIcontext **without workflow-specific TypeScript**.
+> tool that executes against APIContext **without workflow-specific TypeScript**.
 
 Hosted in two environments: **QC** at `https://mcp-qc.apimetrics.io` and `https://mcp-qc.apicontext.com` (released
 from `develop`) and **prod** at `https://mcp.apimetrics.io` and `https://mcp.apicontext.com` (released from `main`).
@@ -19,7 +19,7 @@ Each name is a complete MCP endpoint of its own; neither redirects to the other.
 | Layer | Code | Knows about |
 |---|---|---|
 | OAuth + MCP-session auth | `src/index.ts`, `src/auth/` | Auth0, OAuth provider, grant props |
-| APIcontext transport | `src/api/client.ts` | Bearer token, `Apimetrics-Project-Id`, timeouts, size caps |
+| APIContext transport | `src/api/client.ts` | Bearer token, `Apimetrics-Project-Id`, timeouts, size caps |
 | Arazzo execution | `src/arazzo/` | the manifest and an `OperationInvoker` interface — nothing else |
 | MCP registration/presentation | `src/mcp/` | MCP SDK, one session per grant, envelope rendering |
 
@@ -144,7 +144,7 @@ Not supported (rejected at build time): multiple sources, `operationPath`,
 `workflowId` steps and actions, `components`/`$ref`, regex/jsonpath/xpath
 criteria, workflow-level `parameters`/`dependsOn`, and Arazzo 1.1 async.
 
-APIcontext extensions (anything else starting with `x-` is rejected):
+APIContext extensions (anything else starting with `x-` is rejected):
 
 | Key | Purpose |
 |---|---|
@@ -247,12 +247,12 @@ Before submitting to the Claude Connectors Directory, fill in:
 
 | Field | Value / status |
 |---|---|
-| Name | APIcontext |
+| Name | APIContext |
 | Tagline (≤55 chars) | *Monitoring evidence and setup for APIs and web journeys* |
 | Description (≤2,000 chars) | Draft from the Tool surface section above |
 | Categories | Developer tools · Monitoring / Observability |
-| Setup instructions | "Add `https://mcp.apimetrics.io/mcp` as a custom connector and sign in with your APIcontext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apimetrics.io`) |
-| Privacy policy | https://apicontext.com/privacy, the published policy: `/privacy` redirects there and the metadata names it as `op_policy_uri` (`PRIVACY_POLICY_URL`, `src/auth/handler.ts`). Confirm it covers the connector (encrypted tokens kept in Firestore up to 30 days after last use) |
+| Setup instructions | "Add `https://mcp.apicontext.com/mcp` as a custom connector and sign in with your APIContext account; then call `list_projects` → `select_project`." (QC: `mcp-qc.apicontext.com`). Listings and setup text name only the apicontext.com address |
+| Privacy policy | `https://mcp.apicontext.com/privacy`: the connector's privacy notice (`src/auth/privacy.ts`; what the server stores, for how long, what it logs and what it returns), which links the published policy https://apicontext.com/privacy (the metadata's `op_policy_uri`) and the terms https://apicontext.com/tos. Keep the notice in step with the code it describes |
 | Support contact | support@apicontext.com (confirm) |
 | Icon | `/icon.png`: the APImetrics mark, 400×400 PNG (confirm it is the mark to list under) |
 | Screenshots | recent_failures → result_detail → run_and_collect flow |
@@ -284,8 +284,8 @@ npm run dev
 # themselves (GitHub Actions); by hand, with deploy.env pointing at the environment:
 ./deploy.sh
 
-claude mcp add --transport http apimetrics-qc https://mcp-qc.apimetrics.io/mcp
-claude mcp add --transport http apimetrics https://mcp.apimetrics.io/mcp
+claude mcp add --transport http apicontext-qc https://mcp-qc.apicontext.com/mcp
+claude mcp add --transport http apicontext https://mcp.apicontext.com/mcp
 ```
 
 Settings come from the environment (`src/config.ts`): `AUTH0_DOMAIN`, `AUTH0_CLIENT_ID`, `AUTH0_AUDIENCE`,

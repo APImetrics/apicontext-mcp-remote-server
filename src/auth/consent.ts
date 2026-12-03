@@ -101,7 +101,7 @@ export function consentPage(client: OAuthClientInformationFull, redirectUri: str
     ? `Identified by its metadata at <strong>${escapeHtml(new URL(client.client_id).host)}</strong>.`
     : "The name was supplied by the application itself and has not been verified.";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Connect to APIcontext</title><link rel="icon" href="/icon.png">
+<title>Connect to APIContext</title><link rel="icon" href="/icon.png">
 <style>
 body{font-family:system-ui,sans-serif;max-width:560px;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#0f172a}
 .box{border:1px solid #cbd5e1;border-radius:8px;padding:1rem 1.25rem;margin:1.25rem 0}
@@ -111,9 +111,9 @@ body{font-family:system-ui,sans-serif;max-width:560px;margin:3rem auto;padding:0
 button{font:inherit;padding:.6rem 1.2rem;border-radius:6px;border:1px solid #0f172a;cursor:pointer}
 .allow{background:#0f172a;color:#fff}.deny{background:#fff;color:#0f172a}
 </style></head><body>
-<h1>Connect an application to your APIcontext account?</h1>
+<h1>Connect an application to your APIContext account?</h1>
 <div class="box">
-<p><strong>${escapeHtml(name)}</strong> is asking to use APIcontext as you: to read your monitoring data and, if you
+<p><strong>${escapeHtml(name)}</strong> is asking to use APIContext as you: to read your monitoring data and, if you
 ask it to, run monitors and change their configuration.</p>
 <p class="note">${identity}</p>
 <p>After you sign in, you will be sent to:</p>

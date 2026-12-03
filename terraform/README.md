@@ -1,4 +1,4 @@
-# Hosting for the APIcontext MCP server (QC and prod)
+# Hosting for the APIContext MCP server (QC and prod)
 
 Terraform for everything the MCP server needs on Google Cloud: Secret Manager, the service account, a Firestore
 database, the Cloud Run service, the global HTTPS load balancer on the environment's domains, and who may release.

@@ -33,7 +33,7 @@ const perf = (metrics: Record<string, unknown>) => ({
   meta: { from: "a", to: "b" },
 });
 
-/** A fake APIcontext: two pages of monitors, and fixed responses for everything else. */
+/** A fake APIContext: two pages of monitors, and fixed responses for everything else. */
 const fakeApi = (calls: OperationRequest[] = []): OperationInvoker => ({
   invoke: async (req) => {
     calls.push(req);

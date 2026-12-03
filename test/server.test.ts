@@ -185,10 +185,15 @@ describe("OAuth 2.1 authorization server", () => {
     expect(rs).toMatchObject({ resource: `${base}/mcp`, authorization_servers: [`${base}/`] });
   });
 
-  it("sends /privacy, which the metadata names as service_documentation, to the published privacy policy", async () => {
+  it("serves the connector privacy notice at /privacy, linking the published policy and terms", async () => {
     const res = await fetch(`${base}/privacy`, noRedirect);
-    expect(res.status).toBe(302);
-    expect(res.headers.get("location")).toBe("https://apicontext.com/privacy");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/text\/html/);
+    const html = await res.text();
+    expect(html).toContain("APIContext MCP server: privacy notice");
+    expect(html).toContain('href="https://apicontext.com/privacy"');
+    expect(html).toContain('href="https://apicontext.com/tos"');
+    expect(html).not.toMatch(/placeholder/i);
     const metadata = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
     expect(metadata.service_documentation).toBe(`${base}/privacy`);
     expect(metadata.op_policy_uri).toBe("https://apicontext.com/privacy");
