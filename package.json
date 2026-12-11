@@ -1,8 +1,8 @@
 {
   "name": "apicontext-mcp-remote-server",
-  "version": "0.1.0",
+  "version": "0.5.0",
   "private": true,
-  "description": "Remote MCP server over the APImetrics/APIcontext API, with Auth0-backed login and Arazzo-defined outcome tools. Runs on Node (Google Cloud Run) with Firestore for grants and sessions.",
+  "description": "Remote MCP server over the APImetrics/APIContext API, with Auth0-backed login and Arazzo-defined outcome tools. Runs on Node (Google Cloud Run) with Firestore for grants and sessions.",
   "type": "module",
   "scripts": {
     "pull:spec": "tsx scripts/pull-spec.ts",

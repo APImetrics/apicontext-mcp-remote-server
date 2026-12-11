@@ -102,7 +102,7 @@ export function createApp(config: Config, store: Store, deps: { cimd?: CimdDeps 
     r.use("/token", corsBeforeLimit, limits["/token"], tokenHandler({ provider, rateLimit: false }));
     r.use("/register", corsBeforeLimit, limits["/register"], clientRegistrationHandler({ clientsStore: provider.clientsStore, rateLimit: false }));
     r.use("/revoke", corsBeforeLimit, limits["/revoke"], revocationHandler({ provider, rateLimit: false }));
-    r.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: mcpUrl, resourceName: "APIcontext MCP", serviceDocumentationUrl }));
+    r.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: mcpUrl, resourceName: "APIContext MCP", serviceDocumentationUrl }));
     r.use(authRouter(provider, consentLimit));
 
     const bearer = requireBearerAuth({ verifier: provider, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(mcpUrl) });

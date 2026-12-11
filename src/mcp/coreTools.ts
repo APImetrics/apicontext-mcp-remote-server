@@ -46,7 +46,7 @@ export function registerCoreTools(server: McpServer, agent: CoreSession, api: Ap
     "whoami",
     {
       title: "Who am I",
-      description: "Return the signed-in APIcontext user and the currently selected project (if any).",
+      description: "Return the signed-in APIContext user and the currently selected project (if any).",
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () =>
@@ -60,7 +60,7 @@ export function registerCoreTools(server: McpServer, agent: CoreSession, api: Ap
     "list_projects",
     {
       title: "List projects",
-      description: "List the APIcontext projects the signed-in user can access. Use a projectId with select_project.",
+      description: "List the APIContext projects the signed-in user can access. Use a projectId with select_project.",
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     async () => {

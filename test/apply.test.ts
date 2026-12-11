@@ -9,7 +9,7 @@ const manifest = manifestJson as unknown as Manifest;
 const planWorkflow = manifest.workflows.find((w) => w.workflowId === "brand_market_monitoring_setup") as ManifestWorkflow;
 
 /**
- * A stateful fake of the APIcontext API: inventory lists reflect what has been
+ * A stateful fake of the APIContext API: inventory lists reflect what has been
  * created, reads return stored resources, and every request is recorded.
  */
 class FakeApi implements OperationInvoker {

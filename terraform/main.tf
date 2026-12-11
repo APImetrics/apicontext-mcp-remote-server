@@ -56,7 +56,7 @@ resource "google_project_service" "apis" {
 # ---------- 2. The server's identity ----------
 resource "google_service_account" "runtime" {
   account_id   = "${local.env.service_name}-runtime"
-  display_name = "APIcontext MCP server runtime (${local.env.service_name})"
+  display_name = "APIContext MCP server runtime (${local.env.service_name})"
   description  = "The account the MCP server runs as. It reads its own secrets and its Firestore database."
   depends_on   = [google_project_service.apis]
 }
