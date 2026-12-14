@@ -13,6 +13,7 @@ import { summarizeFailures } from "./failures";
 import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
 import { publicMonitorInventory } from "./inventoryExposure";
+import { performanceQuality } from "./performanceQuality";
 
 export { TransformInputError };
 
@@ -44,6 +45,12 @@ const all: Transform[] = [
     description: "Project monitor discovery fields without request credentials.",
     requiredArgs: ["monitors"],
     apply: (a) => publicMonitorInventory(a),
+  },
+  {
+    name: "performanceQuality",
+    description: "Annotate conflicting performance coverage and sample counts without inferring health.",
+    requiredArgs: ["results", "window", "requestedFrom", "requestedTo"],
+    apply: (a) => performanceQuality(a),
   },
   {
     name: "inventorySummary",
