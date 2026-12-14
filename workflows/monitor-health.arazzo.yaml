@@ -70,11 +70,14 @@ workflows:
           window: $response.body#/meta
 
     outputs:
-      monitor: $steps.getMonitor.outputs.monitor
       performance: $steps.getPerformance.outputs.results
       window: $steps.getPerformance.outputs.window
 
     x-apicontext-transforms:
+      monitor:
+        name: publicMonitorIdentity
+        args:
+          monitor: $steps.getMonitor.outputs.monitor
       resultGroups:
         name: count
         args:

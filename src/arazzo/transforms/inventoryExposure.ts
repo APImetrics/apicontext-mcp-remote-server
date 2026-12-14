@@ -27,3 +27,15 @@ export function publicMonitorInventory({ monitors }: Record<string, unknown>) {
     };
   });
 }
+
+/** A single monitor's identity only; request configuration may contain credentials. */
+export function publicMonitorIdentity({ monitor }: Record<string, unknown>) {
+  if (!monitor || typeof monitor !== "object" || Array.isArray(monitor)) throw new TransformInputError("publicMonitorIdentity: monitor must be an object");
+  const m = monitor as Record<string, any>;
+  const name = typeof m.name === "string" ? m.name : m.meta?.name;
+  return {
+    ...(typeof m.id === "string" ? { id: m.id } : {}),
+    ...(typeof name === "string" ? { name } : {}),
+    ...(typeof m.meta?.monitor_type === "string" ? { monitorType: m.meta.monitor_type } : {}),
+  };
+}

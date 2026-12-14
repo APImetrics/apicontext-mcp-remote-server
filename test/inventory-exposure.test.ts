@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { publicMonitorInventory } from "../src/arazzo/transforms/inventoryExposure";
+import { publicMonitorIdentity, publicMonitorInventory } from "../src/arazzo/transforms/inventoryExposure";
 
 describe("monitor inventory exposure", () => {
   it("omits request headers, bodies, custom credentials and URL secrets", () => {
@@ -11,5 +11,10 @@ describe("monitor inventory exposure", () => {
   it("drops invalid URLs and rejects malformed monitor lists", () => {
     expect(publicMonitorInventory({ monitors: [{ id: "m2", request: { url: "not a url" } }] })).toEqual([{ id: "m2", meta: {} }]);
     expect(() => publicMonitorInventory({ monitors: null })).toThrow();
+  });
+  it("returns only identity for a monitor containing request credentials", () => {
+    const result = publicMonitorIdentity({ monitor: { id: "m1", name: "Demo", request: { headers: [{ value: "Bearer SECRET" }], body: "PRIVATE" } } });
+    expect(result).toEqual({ id: "m1", name: "Demo" });
+    expect(JSON.stringify(result)).not.toMatch(/SECRET|PRIVATE/);
   });
 });

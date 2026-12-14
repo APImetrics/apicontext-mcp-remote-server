@@ -128,6 +128,23 @@ describe("project inventory secret boundary", () => {
   });
 });
 
+describe("monitor health secret boundary", () => {
+  it("does not return monitor request credentials in the MCP response", async () => {
+    const base = fakeApi();
+    const client = await connect("p1", { invoke: async (req) => {
+      const result = await base.invoke(req);
+      if (req.operationId === "get-monitor") {
+        (result.body as any).request = { headers: [{ key: "Authorization", value: "Bearer MONITOR_CANARY" }], body: "BODY_CANARY" };
+      }
+      return result;
+    } });
+    const result = await client.callTool({ name: "monitor_health", arguments: { monitorId: "m1", ...WINDOW } });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/MONITOR_CANARY|BODY_CANARY/);
+    expect((result.structuredContent as any).data.monitor).toMatchObject({ id: "m1", name: "Checkout API" });
+  });
+});
+
 const CALLS: Record<string, Record<string, unknown>> = {
   monitor_health: { monitorId: "m1", ...WINDOW },
   project_inventory: {},
