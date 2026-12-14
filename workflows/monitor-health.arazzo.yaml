@@ -110,4 +110,4 @@ workflows:
       windowFrom: $derived.window.from
       windowTo: $derived.window.to
 
-    x-apicontext-summary: "Monitor {$inputs.monitorId}: performance from {$derived.window.from} to {$derived.window.to}."
+    x-apicontext-summary: "Monitor {$inputs.monitorId}: performance query returned. Check the returned window and evidence quality before drawing conclusions."

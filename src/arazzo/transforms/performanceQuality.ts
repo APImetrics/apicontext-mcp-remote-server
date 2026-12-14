@@ -22,5 +22,7 @@ export function performanceQuality({ results, window, requestedFrom, requestedTo
       if (!Number.isInteger(count) || count < 0 || count > n) flags.push(`METRIC_SAMPLE_CONFLICT:${i}:${metric}`);
     }
   });
-  return { flags, note: "Data-quality flags only; do not infer health or cause. Compare returned and requested coverage before drawing conclusions." };
+  return { flags, note: flags.length
+    ? "Evidence is incomplete or inconsistent. Do not assert health, availability, or latency for the requested window from these results; inspect the returned coverage and reconcile conflicts first."
+    : "Data-quality checks passed. The observations do not establish the health of unobserved locations or identify a cause." };
 }
