@@ -76,12 +76,15 @@ workflows:
           agents: $response.body
 
     outputs:
-      monitors: $steps.listMonitors.outputs.items
       workflows: $steps.listWorkflows.outputs.items
       schedules: $steps.listSchedules.outputs.items
       agents: $steps.listAgents.outputs.agents
 
     x-apicontext-transforms:
+      monitors:
+        name: publicMonitorInventory
+        args:
+          monitors: $steps.listMonitors.outputs.items
       summary:
         name: inventorySummary
         args:

@@ -12,6 +12,7 @@ import { findResources } from "./findResources";
 import { summarizeFailures } from "./failures";
 import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
+import { publicMonitorInventory } from "./inventoryExposure";
 
 export { TransformInputError };
 
@@ -38,6 +39,12 @@ const count: Transform = {
 
 const all: Transform[] = [
   count,
+  {
+    name: "publicMonitorInventory",
+    description: "Project monitor discovery fields without request credentials.",
+    requiredArgs: ["monitors"],
+    apply: (a) => publicMonitorInventory(a),
+  },
   {
     name: "inventorySummary",
     description: "Counts monitors by type, workflows, schedules and agents.",

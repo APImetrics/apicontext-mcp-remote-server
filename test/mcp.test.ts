@@ -107,6 +107,27 @@ const fakeApi = (calls: OperationRequest[] = []): OperationInvoker => ({
 });
 
 const WINDOW = { from: "2026-09-23T00:00:00Z", to: "2026-09-24T00:00:00Z" };
+
+describe("project inventory secret boundary", () => {
+  it("does not return monitor request credentials in the MCP response", async () => {
+    const base = fakeApi();
+    const client = await connect("p1", { invoke: async (req) => {
+      const result = await base.invoke(req);
+      if (req.operationId === "list-monitors" && !req.query.cursor) {
+        const body = result.body as any;
+        body.data[0].request.headers = [{ key: "Authorization", value: "Bearer INVENTORY_CANARY" }];
+        body.data[0].request.body = "BODY_CANARY";
+        body.data[0].request.url = "https://ex.com/api?token=QUERY_CANARY";
+      }
+      return result;
+    } });
+    const result = await client.callTool({ name: "project_inventory", arguments: {} });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/INVENTORY_CANARY|BODY_CANARY|QUERY_CANARY/);
+    expect((result.structuredContent as any).data.monitors[0].request.url).toBe("https://ex.com/api");
+  });
+});
+
 const CALLS: Record<string, Record<string, unknown>> = {
   monitor_health: { monitorId: "m1", ...WINDOW },
   project_inventory: {},
