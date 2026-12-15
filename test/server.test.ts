@@ -527,6 +527,33 @@ describe("OAuth 2.1 authorization server", () => {
     expect(await call(2, "whoami")).toMatchObject({ userId: "auth0|u1", email: "u1@example.com", project: null });
     expect(await call(3, "select_project", { projectId: "p1" })).toMatch(/Active project: Project One/);
 
+    // Arguments beyond MAX_TOOL_INPUT_ELEMENTS are refused before any schema sees them.
+    const huge = await init(accessToken, { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "find_monitoring_resources", arguments: { query: Array.from({ length: 6_000 }, () => "x") } } }, sessionId);
+    expect(huge.status).toBe(200);
+    expect(await parseResult(huge)).toMatch(/more than the maximum of 5000 elements/);
+    // Counted across nested collections: three lists of 2,000, each well under the cap, add up to more than it.
+    const nested = await init(accessToken, { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "find_monitoring_resources", arguments: { query: [0, 1, 2].map(() => Array.from({ length: 2_000 }, () => "x")) } } }, sessionId);
+    expect(await parseResult(nested)).toMatch(/more than the maximum of 5000 elements/);
+    // The largest real input, a full plan (20 markets of 10 journeys, every list at its maximum), is not refused by it.
+    const largestPlan = {
+      brand: "Example",
+      markets: Array.from({ length: 20 }, (_, m) => ({
+        key: `m${m}`,
+        name: `Market ${m}`,
+        region: "Country:FR",
+        journeys: Array.from({ length: 10 }, (_, j) => ({ key: `j${j}`, label: `Journey ${j}`, url: `https://ex.com/${m}/${j}` })),
+      })),
+      frequencies: { httpSeconds: 300, browserSeconds: 1800, workflowSeconds: 1800 },
+      workflow: { enabled: true, stopOnFailure: true },
+      consistency: { enabled: true, frequencySeconds: 3600, locationIds: Array.from({ length: 20 }, (_, i) => `loc${i}`), workflowMarketKeys: Array.from({ length: 20 }, (_, i) => `m${i}`) },
+    };
+    for (const [name, args] of [["brand_market_monitoring_setup", largestPlan], ["apply_monitoring_plan", { ...largestPlan, planHash: "0".repeat(64), mode: "dry_run" }]] as const) {
+      const res = await init(accessToken, { jsonrpc: "2.0", id: 32, method: "tools/call", params: { name, arguments: args } }, sessionId);
+      const text = await parseResult(res);
+      expect(text).not.toMatch(/maximum of 5000 elements/);
+      expect(text).not.toMatch(/Invalid arguments/); // valid input: it reached the tool itself
+    }
+
     // A new session on the same grant (as after a restart) starts with the project already selected.
     const second = await init(accessToken, initialize);
     const sessionId2 = second.headers.get("mcp-session-id")!;
