@@ -306,10 +306,12 @@ KB cap, cached for an hour; `src/auth/cimd.ts`). Authorization codes are consume
 use gets `invalid_grant`. Refresh tokens rotate and the used one is kept, marked: presenting it again, at once or
 later, is a replay and revokes the grant, so the successor and every access token on it stop working and the user
 signs in again; revoking a refresh token at `/revoke` ends the grant the same way. Live MCP sessions are kept in the
-process, so the service runs as one copy; a client whose session is gone after a restart gets 404 and re-
-initializes, with its project still selected because that lives on the grant. A session id is only honoured with a
-token of the grant that opened it. Sessions on the same grant share one set of Auth0 tokens and one refresh at a
-time, and the rotated refresh token is saved before the tool call that triggered the refresh completes.
+process, at most 10 per grant and 1,000 in all: beyond that the least recently used are closed, idle ones before
+those holding an event stream, and never one with a tool call under way (if only those are left, a new session gets
+503), so the service runs as one copy; a client whose session is gone after a restart gets 404 and re-initializes,
+with its project still selected because that lives on the grant. A session id is only honoured with a token of the
+grant that opened it. Sessions on the same grant share one set of Auth0 tokens and one refresh at a time, and the
+rotated refresh token is saved before the tool call that triggered the refresh completes.
 
 Before anything goes to Auth0, `/authorize` shows a consent page of the server's own naming the client and the host
 the user will be sent back to, and binds the login to that browser with a cookie of its own (HttpOnly, SameSite=Lax,

@@ -14,7 +14,7 @@
  * This layer knows the manifest contract and the OperationInvoker. It knows
  * nothing about MCP, sessions or OAuth.
  */
-import { executeWorkflow } from "../arazzo/executor";
+import { executeWorkflow, pathSegment } from "../arazzo/executor";
 import { TransportError, WorkflowError, sanitizeDetail } from "../arazzo/errors";
 import type {
   EnvelopeError,
@@ -187,7 +187,7 @@ export async function applyPlan(
 
     let path = route.path;
     for (const [name, ref] of Object.entries(pathParameters)) {
-      path = path.replace(`{${name}}`, encodeURIComponent(String(resolveRefs(ref, responses, action.actionId))));
+      path = path.replace(`{${name}}`, pathSegment(name, String(resolveRefs(ref, responses, action.actionId)), "ACTION_FAILED"));
     }
     const req: OperationRequest = {
       operationId,
@@ -292,11 +292,20 @@ export async function applyPlan(
       for (const j of [...mutated].reverse()) {
         const action = actionable.find((a) => a.actionId === j.actionId)!;
         const rb = action.rollback!;
+        const recorded = journal.length;
         try {
           const res = await send(action, "compensate", rb.operationId, rb.pathParameters, rb.kind === "restore" ? rb.requestBody : null);
           entries.push(journal[journal.length - 1]);
           if (res.status < 200 || res.status >= 300) log({ event: "apply.compensation_failed", actionId: j.actionId, status: res.status });
-        } catch {
+        } catch (ce) {
+          // send() journals what it sent; one that failed before sending anything (a refused path parameter, the
+          // deadline or the request limit) journaled nothing, so the last entry is some earlier, successful one.
+          // Record this failure instead, or compensation would be reported complete with the resource still there.
+          if (journal.length === recorded) {
+            const detail = ce instanceof Error ? ce.message : String(ce);
+            journal.push({ actionId: j.actionId, kind: "compensate", operationId: rb.operationId, method: ROUTES[rb.operationId]?.method ?? "", path: "", status: 0, durationMs: 0, ok: false, detail });
+            log({ event: "apply.compensation_failed", actionId: j.actionId, status: 0 });
+          }
           entries.push(journal[journal.length - 1]);
         }
       }
