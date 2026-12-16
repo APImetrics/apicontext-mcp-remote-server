@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { createHash } from "node:crypto";
-import { createApp } from "../src/server";
+import { MAX_SESSIONS_PER_GRANT, createApp } from "../src/server";
+import { GrantTokenRegistry } from "../src/mcp/session";
 import { createMemoryStore } from "../src/store/memory";
 import type { Store } from "../src/store/types";
 import type { Config } from "../src/config";
@@ -40,6 +41,8 @@ const config = {
 } satisfies Omit<Config, "MCP_SERVER_HOST" | "serverOrigins">;
 
 const auth0Calls: URLSearchParams[] = [];
+/** While set, the fake API holds every call until it settles: tool calls stay under way. */
+let apiGate: Promise<void> | undefined;
 const CIMD_CLIENT_ID = "https://doc.example/mcp-client.json";
 
 beforeAll(async () => {
@@ -60,6 +63,7 @@ beforeAll(async () => {
       });
     }
     if (url.startsWith("https://api.example/")) {
+      if (apiGate) await apiGate;
       expect((init!.headers as Record<string, string>).authorization).toBe("Bearer upstream-access");
       return new Response(JSON.stringify({ projects: [{ access_level: "owner", project: { id: "p1", name: "Project One" } }] }), {
         headers: { "content-type": "application/json" },
@@ -183,6 +187,21 @@ describe("OAuth 2.1 authorization server", () => {
     });
     const rs = await json(await fetch(`${base}/.well-known/oauth-protected-resource/mcp`));
     expect(rs).toMatchObject({ resource: `${base}/mcp`, authorization_servers: [`${base}/`] });
+  });
+
+  it("serves the connector privacy notice at /privacy, linking the published policy and terms", async () => {
+    const res = await fetch(`${base}/privacy`, noRedirect);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toMatch(/text\/html/);
+    const html = await res.text();
+    expect(html).toContain("APIContext MCP server: privacy notice");
+    expect(html).toContain('href="https://apicontext.com/privacy"');
+    expect(html).toContain('href="https://apicontext.com/tos"');
+    expect(html).toContain('href="https://apicontext.com/support"');
+    expect(html).not.toMatch(/placeholder|support@/i);
+    const metadata = await json(await fetch(`${base}/.well-known/oauth-authorization-server`));
+    expect(metadata.service_documentation).toBe(`${base}/privacy`);
+    expect(metadata.op_policy_uri).toBe("https://apicontext.com/privacy");
   });
 
   it("serves the connector icon as PNG, also as the favicon, and redirects its old address", async () => {
@@ -512,6 +531,33 @@ describe("OAuth 2.1 authorization server", () => {
     expect(await call(2, "whoami")).toMatchObject({ userId: "auth0|u1", email: "u1@example.com", project: null });
     expect(await call(3, "select_project", { projectId: "p1" })).toMatch(/Active project: Project One/);
 
+    // Arguments beyond MAX_TOOL_INPUT_ELEMENTS are refused before any schema sees them.
+    const huge = await init(accessToken, { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "find_monitoring_resources", arguments: { query: Array.from({ length: 6_000 }, () => "x") } } }, sessionId);
+    expect(huge.status).toBe(200);
+    expect(await parseResult(huge)).toMatch(/more than the maximum of 5000 elements/);
+    // Counted across nested collections: three lists of 2,000, each well under the cap, add up to more than it.
+    const nested = await init(accessToken, { jsonrpc: "2.0", id: 31, method: "tools/call", params: { name: "find_monitoring_resources", arguments: { query: [0, 1, 2].map(() => Array.from({ length: 2_000 }, () => "x")) } } }, sessionId);
+    expect(await parseResult(nested)).toMatch(/more than the maximum of 5000 elements/);
+    // The largest real input, a full plan (20 markets of 10 journeys, every list at its maximum), is not refused by it.
+    const largestPlan = {
+      brand: "Example",
+      markets: Array.from({ length: 20 }, (_, m) => ({
+        key: `m${m}`,
+        name: `Market ${m}`,
+        region: "Country:FR",
+        journeys: Array.from({ length: 10 }, (_, j) => ({ key: `j${j}`, label: `Journey ${j}`, url: `https://ex.com/${m}/${j}` })),
+      })),
+      frequencies: { httpSeconds: 300, browserSeconds: 1800, workflowSeconds: 1800 },
+      workflow: { enabled: true, stopOnFailure: true },
+      consistency: { enabled: true, frequencySeconds: 3600, locationIds: Array.from({ length: 20 }, (_, i) => `loc${i}`), workflowMarketKeys: Array.from({ length: 20 }, (_, i) => `m${i}`) },
+    };
+    for (const [name, args] of [["brand_market_monitoring_setup", largestPlan], ["apply_monitoring_plan", { ...largestPlan, planHash: "0".repeat(64), mode: "dry_run" }]] as const) {
+      const res = await init(accessToken, { jsonrpc: "2.0", id: 32, method: "tools/call", params: { name, arguments: args } }, sessionId);
+      const text = await parseResult(res);
+      expect(text).not.toMatch(/maximum of 5000 elements/);
+      expect(text).not.toMatch(/Invalid arguments/); // valid input: it reached the tool itself
+    }
+
     // A new session on the same grant (as after a restart) starts with the project already selected.
     const second = await init(accessToken, initialize);
     const sessionId2 = second.headers.get("mcp-session-id")!;
@@ -534,6 +580,168 @@ describe("OAuth 2.1 authorization server", () => {
       });
     expect((await call(other)).status).toBe(404);
     expect((await call(accessToken)).status).toBe(200);
+  });
+
+  it("refuses a request without a token before reading its body", async () => {
+    // Malformed JSON would be a 400 from the body parser; the 401 shows the token was checked first.
+    const res = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: "{ not json",
+    });
+    expect(res.status).toBe(401);
+    // With a token, the same body is the parser's to refuse.
+    const authed = await fetch(`${base}/mcp`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${accessToken}` },
+      body: "{ not json",
+    });
+    expect(authed.status).toBe(400);
+  });
+
+  it(`keeps at most ${MAX_SESSIONS_PER_GRANT} live sessions per grant, closing the least recently used`, async () => {
+    // A grant of its own, so the sessions the other tests opened do not count.
+    const { code, verifier } = await login(clientId);
+    const token = (await json(await exchange(clientId, code, verifier))).access_token;
+    const post = (body: unknown, session?: string) =>
+      fetch(`${base}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${token}`,
+          ...(session ? { "mcp-session-id": session } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+    const whoami = { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "whoami", arguments: {} } };
+    const open = async (): Promise<string> => {
+      const res = await post(initialize);
+      expect(res.status).toBe(200);
+      await res.body?.cancel();
+      await new Promise((r) => setTimeout(r, 2)); // so their last use is strictly in this order
+      return res.headers.get("mcp-session-id")!;
+    };
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_SESSIONS_PER_GRANT; i++) ids.push(await open());
+    // Using the second session makes it the most recently used; two more then close the first and the third.
+    expect((await post(whoami, ids[1])).status).toBe(200);
+    ids.push(await open(), await open());
+    const statuses = await Promise.all(ids.map(async (id) => (await post(whoami, id)).status));
+    expect(statuses.filter((s) => s === 200)).toHaveLength(MAX_SESSIONS_PER_GRANT);
+    expect([statuses[0], statuses[1], statuses[2]]).toEqual([404, 200, 404]);
+  });
+
+  it("closes an idle session before one holding an open event stream when a grant goes over the cap", async () => {
+    const { code, verifier } = await login(clientId);
+    const token = (await json(await exchange(clientId, code, verifier))).access_token;
+    const headers = (session?: string): Record<string, string> => ({
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: `Bearer ${token}`,
+      ...(session ? { "mcp-session-id": session } : {}),
+    });
+    const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+    const open = async (): Promise<string> => {
+      const res = await fetch(`${base}/mcp`, { method: "POST", headers: headers(), body: JSON.stringify(initialize) });
+      await res.body?.cancel();
+      await new Promise((r) => setTimeout(r, 2));
+      return res.headers.get("mcp-session-id")!;
+    };
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_SESSIONS_PER_GRANT; i++) ids.push(await open());
+    // The oldest session holds its standalone event stream open (a GET it never finishes reading).
+    const abort = new AbortController();
+    const stream = await fetch(`${base}/mcp`, { method: "GET", headers: { ...headers(ids[0]), accept: "text/event-stream" }, signal: abort.signal });
+    expect(stream.status).toBe(200);
+    const whoami = (id: string) =>
+      fetch(`${base}/mcp`, { method: "POST", headers: headers(id), body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "whoami", arguments: {} } }) }).then((r) => r.status);
+    // Every other session is used after the stream started, so the streaming one is now the least recently used.
+    for (const id of ids.slice(1)) {
+      await new Promise((r) => setTimeout(r, 2));
+      expect(await whoami(id)).toBe(200);
+    }
+    ids.push(await open());
+    // Over the cap: the idle session used longest ago (the second) goes, not the one with its stream still open.
+    expect(await whoami(ids[1])).toBe(404);
+    expect(await whoami(ids[0])).toBe(200);
+    abort.abort();
+  });
+
+  it("caps sessions in all across grants, and never closes one with a tool call under way", async () => {
+    // A server of its own with a total cap of 3, so this needs only a few sessions.
+    const small = createServer();
+    await new Promise<void>((r) => small.listen(0, r));
+    const own = `http://localhost:${(small.address() as { port: number }).port}`;
+    const registry = new GrantTokenRegistry();
+    small.on("request", createApp({ ...config, MCP_SERVER_HOST: own, serverOrigins: [own] }, createMemoryStore(), { sessionCaps: { perGrant: 10, total: 3 }, tokenRegistry: registry }));
+    const saved = base;
+    base = own; // login() and exchange() talk to `base`
+    try {
+      const reg = await json(await fetch(`${base}/register`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["http://localhost:9999/cb"], token_endpoint_auth_method: "none" }) }));
+      const tokenOf = async () => {
+        const { code, verifier } = await login(reg.client_id);
+        return (await json(await exchange(reg.client_id, code, verifier))).access_token as string;
+      };
+      const [a, b] = [await tokenOf(), await tokenOf()]; // two grants, each well within its own cap
+      const post = (token: string, body: unknown, session?: string) =>
+        fetch(`${base}/mcp`, {
+          method: "POST",
+          headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${token}`, ...(session ? { "mcp-session-id": session } : {}) },
+          body: JSON.stringify(body),
+        });
+      const initialize = { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } } };
+      const open = async (token: string) => {
+        const res = await post(token, initialize);
+        await res.body?.cancel();
+        await new Promise((r) => setTimeout(r, 2));
+        return { status: res.status, id: res.headers.get("mcp-session-id")! };
+      };
+      const tool = (token: string, session: string, name = "whoami") => post(token, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: {} } }, session).then((r) => r.status);
+
+      // A first request that is not an initialize makes no session; the token holder it acquired is let go again.
+      const lone = await tokenOf();
+      const stray = await post(lone, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "whoami", arguments: {} } });
+      expect(stray.status).toBe(400);
+      await stray.body?.cancel();
+      await new Promise((r) => setTimeout(r, 20));
+      expect((registry as unknown as { entries: Map<string, unknown> }).entries.size).toBe(0);
+
+      const a1 = (await open(a)).id;
+      const a2 = (await open(a)).id;
+      const b1 = (await open(b)).id;
+      const b2 = (await open(b)).id; // the fourth: over the total, so the oldest session of any grant goes
+      expect(await tool(a, a1)).toBe(404);
+      expect([await tool(a, a2), await tool(b, b1), await tool(b, b2)]).toEqual([200, 200, 200]);
+
+      // Every live session now has a tool call under way: none is closed for a new one, which is refused instead.
+      let release!: () => void;
+      apiGate = new Promise<void>((r) => (release = r));
+      const running = [tool(a, a2, "list_projects"), tool(b, b1, "list_projects"), tool(b, b2, "list_projects")];
+      await new Promise((r) => setTimeout(r, 50));
+      const refused = await post(a, initialize);
+      expect(refused.status).toBe(503);
+      expect(refused.headers.get("retry-after")).toBe("5");
+      release();
+      apiGate = undefined;
+      expect(await Promise.all(running)).toEqual([200, 200, 200]);
+      expect((await open(a)).status).toBe(200); // once they finish, there is room again
+
+      // A burst of initializes ends within the cap. (This does not force the race that pending reservations close, where
+      // initializes are admitted faster than they finish: here each finishes, and becomes closable, almost at once.)
+      const burst = await Promise.all(Array.from({ length: 6 }, () => post(b, initialize)));
+      const admitted = burst.filter((r) => r.status === 200).map((r) => r.headers.get("mcp-session-id")!);
+      expect(burst.map((r) => r.status).every((s) => s === 200 || s === 503)).toBe(true);
+      await Promise.all(burst.map((r) => r.body?.cancel()));
+      const all = [a2, b1, b2, ...admitted];
+      const alive = (await Promise.all(all.map((id) => tool(id === a2 ? a : b, id).catch(() => 0)))).filter((st) => st === 200);
+      expect(alive.length).toBeLessThanOrEqual(3);
+    } finally {
+      base = saved;
+      apiGate = undefined;
+      await new Promise((r) => small.close(r));
+    }
   });
 
   it("rotates refresh tokens, and a chain of rotations keeps working", async () => {

@@ -9,7 +9,7 @@ const manifest = manifestJson as unknown as Manifest;
 const planWorkflow = manifest.workflows.find((w) => w.workflowId === "brand_market_monitoring_setup") as ManifestWorkflow;
 
 /**
- * A stateful fake of the APIcontext API: inventory lists reflect what has been
+ * A stateful fake of the APIContext API: inventory lists reflect what has been
  * created, reads return stored resources, and every request is recorded.
  */
 class FakeApi implements OperationInvoker {
@@ -234,6 +234,28 @@ describe("applyPlan", () => {
     ]);
     expect(api.monitors.size).toBe(0);
     expect(env.summary).toMatch(/all were compensated/);
+  });
+
+  it("never sends a request whose path a returned id of .. would change, including its compensating deletes", async () => {
+    const api = new FakeApi();
+    const hash = await planHash(api);
+    api.tamper = (operationId, body) => (operationId === "create-call" ? { ...body, id: ".." } : body);
+    const env = await apply(api, hash);
+
+    // Partial: the two monitors whose id came back as ".." cannot be deleted, so resources remain.
+    expect(env.status).toBe("partial");
+    expect(api.calls.filter((c) => c.path.split("/").some((seg) => seg === ".." || seg === "."))).toEqual([]);
+    expect(env.error).toMatchObject({ code: "ACTION_FAILED" });
+    expect(env.error?.message).toMatch(/cannot be "\.\."/);
+    // The rest were still rolled back; the two monitors whose id was ".." could not be, and the result says so.
+    const compensation = (env.data as any).compensation;
+    expect(compensation.attempted).toBe(true);
+    expect(compensation.complete).toBe(false);
+    expect(compensation.entries.filter((e: any) => e.operationId === "delete-schedule" && e.ok)).toHaveLength(3);
+    const refused = compensation.entries.filter((e: any) => !e.ok);
+    expect(refused.map((e: any) => [e.operationId, e.status])).toEqual([["delete-call", 0], ["delete-call", 0]]);
+    expect(refused[0].detail).toMatch(/cannot be "\.\."/);
+    expect(env.summary).toMatch(/compensation was incomplete/);
   });
 
   it("reports partial when compensation is disabled", async () => {

@@ -2,6 +2,7 @@ import express, { Router, type RequestHandler } from "express";
 import type { ApimOAuthProvider } from "./provider";
 import { LoginError } from "./provider";
 import { ICON_PNG } from "./icon";
+import { privacyNoticeHtml } from "./privacy";
 
 /**
  * The human-facing pages of one origin (src/server.ts makes one per origin and passes the /consent rate limiter, which
@@ -74,7 +75,7 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
 
   // Basic landing page (helps humans who open the host directly).
   r.get("/", (_req, res) => {
-    res.type("text").send("APIcontext MCP server. Connect an MCP client to /mcp. Privacy: /privacy");
+    res.type("text").send("APIContext MCP server. Connect an MCP client to /mcp. Privacy: /privacy");
   });
 
   // Connector icon, named in the MCP server's implementation info; also the favicon, for clients that show the host's.
@@ -88,21 +89,17 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
     res.redirect(301, "/icon.png");
   });
 
-  // Privacy notice for the connector listing. Replace with the published policy.
+  // The connector's privacy notice (src/auth/privacy.ts): what this server stores, logs and returns, supplementing
+  // APIContext's published policy (the metadata's op_policy_uri), which does not describe the connector. Named by the
+  // metadata as service_documentation and linked from directory listings.
   r.get("/privacy", (_req, res) => {
-    res.type("html").send(PRIVACY_HTML);
+    res.set("cache-control", "public, max-age=3600").type("html").send(privacyNoticeHtml(PRIVACY_POLICY_URL, TERMS_URL));
   });
 
   return r;
 }
 
-const PRIVACY_HTML = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>APIcontext MCP — Privacy</title>
-<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#0f172a}</style></head>
-<body><h1>APIcontext MCP server — privacy notice</h1>
-<p><strong>Placeholder — replace with the published APIcontext privacy policy before listing.</strong></p>
-<ul>
-<li>Sign-in uses your existing APIcontext account via Auth0. The server stores an encrypted grant (identity and access tokens) and your selected project in Google Cloud Firestore for up to 30 days after your last use of the connection.</li>
-<li>Tool calls read monitoring data from your selected APIcontext project on your behalf. Request and response bodies of monitored endpoints are never returned to the AI client.</li>
-<li>Structured logs record workflow, step, operation, status and timing — never credentials or payloads.</li>
-<li>Contact: support@apicontext.com</li>
-</ul></body></html>`;
+/** APIContext's published privacy policy: linked from /privacy, and the metadata's op_policy_uri. */
+export const PRIVACY_POLICY_URL = "https://apicontext.com/privacy";
+/** APIContext's published terms of service, linked from /privacy (the policy names this address). */
+export const TERMS_URL = "https://apicontext.com/tos";

@@ -39,7 +39,7 @@ export function registerDiscoveryTools(server: McpServer): void {
     "search_operations",
     {
       title: "Search API operations",
-      description: `Search the APIcontext API's operations by keyword and optional tag. ${NOTE}`,
+      description: `Search the APIContext API's operations by keyword and optional tag. ${NOTE}`,
       inputSchema: {
         query: z.string().min(2).describe("Keywords, e.g. 'monitor performance' or 'results'."),
         tag: z.string().optional().describe("Restrict to an OpenAPI tag."),

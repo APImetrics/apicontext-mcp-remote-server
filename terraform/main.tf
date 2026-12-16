@@ -56,7 +56,7 @@ resource "google_project_service" "apis" {
 # ---------- 2. The server's identity ----------
 resource "google_service_account" "runtime" {
   account_id   = "${local.env.service_name}-runtime"
-  display_name = "APIcontext MCP server runtime (${local.env.service_name})"
+  display_name = "APIContext MCP server runtime (${local.env.service_name})"
   description  = "The account the MCP server runs as. It reads its own secrets and its Firestore database."
   depends_on   = [google_project_service.apis]
 }
@@ -340,9 +340,20 @@ resource "google_compute_managed_ssl_certificate" "alias" {
   depends_on = [google_project_service.apis]
 }
 
+# TLS 1.2 or later, with the MODERN cipher set. Without a policy the load balancer uses Google's default (COMPATIBLE,
+# TLS 1.0 and up). MCP clients and browsers have spoken TLS 1.2 for years; RESTRICTED would also drop some TLS 1.2
+# ciphers older clients still need.
+resource "google_compute_ssl_policy" "mcp" {
+  name            = "${local.env.service_name}-tls12"
+  profile         = "MODERN"
+  min_tls_version = "TLS_1_2"
+  depends_on      = [google_project_service.apis]
+}
+
 resource "google_compute_target_https_proxy" "mcp" {
-  name    = "${local.env.service_name}-https-proxy"
-  url_map = google_compute_url_map.https.id
+  name       = "${local.env.service_name}-https-proxy"
+  url_map    = google_compute_url_map.https.id
+  ssl_policy = google_compute_ssl_policy.mcp.id
   # The canonical certificate first: the load balancer serves the first one to a client that names no host it has a
   # certificate for.
   ssl_certificates = concat(
