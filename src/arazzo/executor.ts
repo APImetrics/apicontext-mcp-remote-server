@@ -164,7 +164,11 @@ export async function executeWorkflow(
 
       if (ok && current.pagination) {
         const step = current;
-        res = await paginate(step, step.pagination!, req, res, (pageReq, page) => send(step, pageReq, attempt, page));
+        res = await paginate(step, step.pagination!, req, res, (pageReq, page) => send(step, pageReq, attempt, page), () => {
+          partial = true;
+          warnings.push({ code: "PAGINATION_TRUNCATED", stepId: step.stepId,
+            message: "The results reached their pagination limit. Counts are lower bounds." });
+        });
         scope.response = { statusCode: res.status, body: res.body };
       }
 
@@ -280,6 +284,7 @@ async function paginate(
   firstReq: Omit<OperationRequest, "signal">,
   firstRes: OperationResponse,
   fetchPage: (req: Omit<OperationRequest, "signal">, page: number) => Promise<OperationResponse>,
+  onTruncated: () => void,
 ): Promise<OperationResponse> {
   const fail = (message: string, status?: number, body?: unknown): never => {
     throw new WorkflowError("PAGINATION_FAILED", `Step "${step.stepId}": ${message}`, {
@@ -312,7 +317,11 @@ async function paginate(
   while (cursor !== undefined) {
     if (seen.has(cursor)) fail(`cursor repeated on page ${page + 1}`);
     seen.add(cursor);
-    if (page >= spec.maxPages) fail(`more than ${spec.maxPages} pages`);
+    if (page >= spec.maxPages) {
+      if (!spec.allowTruncation) fail(`more than ${spec.maxPages} pages`);
+      onTruncated();
+      break;
+    }
     page++;
     last = await fetchPage({ ...firstReq, query: { ...firstReq.query, [spec.cursorParameter]: cursor } }, page);
     if (last.status < 200 || last.status >= 300) fail(`page ${page} returned HTTP ${last.status}`, last.status, last.body);

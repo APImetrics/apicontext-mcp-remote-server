@@ -231,7 +231,7 @@ describe("MCP surface", () => {
     const client = await connect("p1", fakeApi());
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...Object.keys(CALLS), "apply_monitoring_plan", "describe_operation", "search_operations"].sort(),
+      [...Object.keys(CALLS), "hostname_health_summary", "apply_monitoring_plan", "describe_operation", "search_operations"].sort(),
     );
     expect(tools.map((t) => t.name)).not.toContain("call_operation");
     const writes = new Set(["run_and_collect", "apply_monitoring_plan"]);

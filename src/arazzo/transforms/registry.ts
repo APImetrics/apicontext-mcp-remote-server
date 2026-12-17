@@ -10,6 +10,7 @@ import { planMonitoringConfiguration } from "./planner/planMonitoringConfigurati
 import { summarizeRunOutcome } from "./runOutcome";
 import { findResources } from "./findResources";
 import { hostnameFindings } from "./hostnameFindings";
+import { hostnameSummary } from "./hostnameSummary";
 import { summarizeFailures } from "./failures";
 import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
@@ -107,6 +108,13 @@ const all: Transform[] = [
     description: "Find recent existing failure evidence for an exact hostname; never asserts overall health.",
     requiredArgs: ["hostname", "failures", "warnings", "slow", "window"],
     apply: (a) => hostnameFindings(a),
+  },
+  {
+    name: "hostnameSummary",
+    description: "Comprehensive hostname health summary with observations, coverage gaps, and next steps; never asserts overall health.",
+    requiredArgs: ["hostname", "window", "apiResults", "browserResults", "apiWindow", "browserWindow", "apiQuality", "browserQuality", "failures", "warnings", "slow"],
+    optionalArgs: ["passes"],
+    apply: (a) => hostnameSummary({ ...a, findings: hostnameFindings(a) }),
   },
   {
     name: "summarizeFailures",

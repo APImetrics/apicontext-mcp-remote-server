@@ -2,15 +2,18 @@ import { TransformInputError } from "./errors";
 
 type Item = { id?: unknown; meta?: { domain?: unknown; url?: unknown; call_id?: unknown; location_id?: unknown; start_time?: unknown; result_category?: unknown; result?: unknown; http_code?: unknown } };
 /** Existing results only. A lack of matching failures never establishes overall health. */
-export function hostnameFindings(args: Record<string, unknown>) {
-  const { hostname, failures, warnings, slow, window } = args;
+export function hostnameFindings(args: Record<string, unknown>, includePasses = false) {
+  const { hostname, failures, warnings, slow, passes, window } = args;
   if (typeof hostname !== "string" || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i.test(hostname) || hostname.includes("..")) throw new TransformInputError("hostnameFindings: expected a hostname");
-  if (!Array.isArray(failures) || !Array.isArray(warnings) || !Array.isArray(slow) || !window || typeof window !== "object") throw new TransformInputError("hostnameFindings: missing evidence or window");
+  if (!Array.isArray(failures) || !Array.isArray(warnings) || !Array.isArray(slow) || (includePasses && !Array.isArray(passes)) || !window || typeof window !== "object") throw new TransformInputError("hostnameFindings: missing evidence or window");
   const w = window as { from?: string; to?: string };
   const from = Date.parse(w.from ?? ""), to = Date.parse(w.to ?? "");
   if (!Number.isFinite(from) || !Number.isFinite(to) || from >= to) throw new TransformInputError("hostnameFindings: invalid window");
   const target = hostname.toLowerCase();
   const candidates = [...failures.map((item) => ({item, kind: "FAIL"})), ...warnings.map((item) => ({item, kind: "WARNING"})), ...slow.map((item) => ({item, kind: "SLOW"}))] as {item: Item; kind: string}[];
+  if (includePasses && Array.isArray(passes)) {
+    for (const item of passes) candidates.push({ item, kind: "PASS" });
+  }
   const byId = new Map<string, Item[]>();
   let excluded = 0;
   for (const {item, kind} of candidates) {
