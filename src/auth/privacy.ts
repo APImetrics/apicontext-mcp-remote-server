@@ -5,6 +5,7 @@
  * (what a grant stores and for how long: src/store, src/types.ts; what is logged: src/arazzo/executor.ts,
  * src/apply/executor.ts; what tools return: workflows/*.arazzo.yaml; hosting: terraform/environments.tf).
  */
+import { BRAND_HTML, PAGE_CSS } from "./page";
 export const PRIVACY_NOTICE_UPDATED = "December 2, 2026";
 /** The support portal, which defines the support channels; APIContext links here rather than naming an address. */
 export const SUPPORT_URL = "https://apicontext.com/support";
@@ -13,10 +14,9 @@ export function privacyNoticeHtml(policyUrl: string, termsUrl: string): string {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>APIContext MCP server: privacy notice</title><link rel="icon" href="/icon.png">
-<style>body{font-family:system-ui,sans-serif;max-width:720px;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#0f172a}
-h1{font-size:1.6rem}h2{font-size:1.15rem;margin-top:2rem}table{border-collapse:collapse;width:100%}
-td,th{border:1px solid #cbd5e1;padding:.4rem .6rem;text-align:left;vertical-align:top}small{color:#475569}</style>
-</head><body>
+<style>${PAGE_CSS}</style>
+</head><body class="wide">
+${BRAND_HTML}
 <h1>APIContext MCP server: privacy notice</h1>
 <p><small>Last updated: ${PRIVACY_NOTICE_UPDATED}</small></p>
 

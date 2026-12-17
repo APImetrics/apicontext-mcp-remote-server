@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { isClientIdMetadataUrl, isLoopbackHostname } from "./cimd";
 import { randomToken } from "./crypto";
+import { BRAND_HTML, PAGE_CSS } from "./page";
 
 /**
  * The two things that stop a login being started by one party and finished by
@@ -102,21 +103,14 @@ export function consentPage(client: OAuthClientInformationFull, redirectUri: str
     : "The name was supplied by the application itself and has not been verified.";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connect to APIContext</title><link rel="icon" href="/icon.png">
-<style>
-body{font-family:system-ui,sans-serif;max-width:560px;margin:3rem auto;padding:0 1rem;line-height:1.5;color:#0f172a}
-.box{border:1px solid #cbd5e1;border-radius:8px;padding:1rem 1.25rem;margin:1.25rem 0}
-.dest{font-size:1.15rem;font-weight:600;word-break:break-all}
-.note{color:#475569;font-size:.9rem}
-.actions{display:flex;gap:.75rem;margin-top:1.5rem}
-button{font:inherit;padding:.6rem 1.2rem;border-radius:6px;border:1px solid #0f172a;cursor:pointer}
-.allow{background:#0f172a;color:#fff}.deny{background:#fff;color:#0f172a}
-</style></head><body>
+<style>${PAGE_CSS}</style></head><body>
+${BRAND_HTML}
 <h1>Connect an application to your APIContext account?</h1>
 <div class="box">
 <p><strong>${escapeHtml(name)}</strong> is asking to use APIContext as you: to read your monitoring data and, if you
 ask it to, run monitors and change their configuration.</p>
 <p class="note">${identity}</p>
-<p>After you sign in, you will be sent to:</p>
+<p class="eyebrow">After you sign in, you will be sent to</p>
 <p class="dest">${escapeHtml(describeRedirect(redirectUri))}</p>
 </div>
 <p class="note">Only continue if you started connecting this application yourself, just now, and you recognise that
