@@ -207,6 +207,25 @@ describe("credential boundary across other responses", () => {
     expect(JSON.stringify(result)).not.toMatch(/CANARY/);
     expect((result.structuredContent as any).data.agents.agents["fr-api-1"].meta).toEqual({ id: "fr-api-1" });
   });
+
+  it("hostname tools return only string monitor and location ids, never nested objects", async () => {
+    const client = await connect("p1", patched((req, res) => {
+      if (req.operationId === "list-results") {
+        for (const r of res.body.results) {
+          r.meta.start_time = "2026-09-23T10:00:00Z";
+          r.meta.call_id = { id: "m1", headers: [{ key: "Authorization", value: "Bearer NESTED_CANARY" }] };
+          r.meta.location_id = { remote_addr: "LOCATION_CANARY" };
+          r.meta.url = "https://ex.com/api?token=HOST_QUERY_CANARY";
+        }
+      }
+      return res;
+    }));
+    for (const name of ["hostname_recent_findings", "hostname_health_summary"]) {
+      const result = await client.callTool({ name, arguments: { hostname: "ex.com", ...WINDOW } });
+      expect(result.isError).not.toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(/CANARY/);
+    }
+  });
 });
 
 const CALLS: Record<string, Record<string, unknown>> = {
