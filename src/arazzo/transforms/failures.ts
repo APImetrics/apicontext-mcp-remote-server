@@ -1,4 +1,5 @@
 import { TransformInputError } from "./errors";
+import { publicUrl } from "./inventoryExposure";
 
 interface ResultItem {
   id?: string;
@@ -55,7 +56,7 @@ export function summarizeFailures(args: Record<string, unknown>) {
     if (!entry) {
       entry = {
         callId,
-        url: m.url,
+        url: publicUrl(m.url),
         domain: m.domain,
         agentType: m.agent_type,
         failCount: 0,

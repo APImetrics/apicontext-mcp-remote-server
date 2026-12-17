@@ -12,7 +12,7 @@ import { findResources } from "./findResources";
 import { summarizeFailures } from "./failures";
 import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
-import { publicMonitorIdentity, publicMonitorInventory } from "./inventoryExposure";
+import { publicAgents, publicMonitorIdentity, publicMonitorInventory } from "./inventoryExposure";
 
 export { TransformInputError };
 
@@ -44,6 +44,12 @@ const all: Transform[] = [
     description: "Monitor identity without request configuration or credentials.",
     requiredArgs: ["monitor"],
     apply: (a) => publicMonitorIdentity(a),
+  },
+  {
+    name: "publicAgents",
+    description: "The project's agent list without agent network addresses.",
+    requiredArgs: ["agents"],
+    apply: (a) => publicAgents(a),
   },
   {
     name: "publicMonitorInventory",

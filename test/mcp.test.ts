@@ -145,6 +145,70 @@ describe("monitor health secret boundary", () => {
   });
 });
 
+describe("credential boundary across other responses", () => {
+  const patched = (patch: (req: OperationRequest, res: any) => any): OperationInvoker => {
+    const base = fakeApi();
+    return { invoke: async (req) => patch(req, await base.invoke(req)) };
+  };
+
+  it("find_monitoring_resources strips URL userinfo, query and fragment", async () => {
+    const client = await connect("p1", patched((req, res) => {
+      if (req.operationId === "list-monitors" && !req.query.cursor) {
+        res.body.data[0].request.url = "https://u:PW_CANARY@ex.com/api?api_key=QUERY_CANARY#FRAG_CANARY";
+      }
+      return res;
+    }));
+    const result = await client.callTool({ name: "find_monitoring_resources", arguments: { query: "Checkout" } });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/CANARY/);
+    expect((result.structuredContent as any).data.results.matches[0].url).toBe("https://ex.com/api");
+  });
+
+  it("recent_failures strips the query string from result URLs", async () => {
+    const client = await connect("p1", patched((req, res) => {
+      if (req.operationId === "list-results") for (const r of res.body.results) r.meta.url = "https://ex.com/api?token=RESULT_CANARY";
+      return res;
+    }));
+    const result = await client.callTool({ name: "recent_failures", arguments: { ...WINDOW } });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/CANARY/);
+    expect((result.structuredContent as any).data.failures.monitors[0].url).toBe("https://ex.com/api");
+  });
+
+  it("error detail redacts header pairs, bearer text and URL queries", async () => {
+    for (const body of [
+      { request: { url: "https://ex.com/a?sig=SIG_CANARY", headers: [{ key: "Authorization", value: "Bearer PAIR_CANARY" }] } },
+      "upstream rejected Authorization: Bearer TEXT_CANARY",
+    ]) {
+      const client = await connect("p1", patched((req, res) => (req.operationId === "get-monitor" ? { status: 500, body } : res)));
+      const result = await client.callTool({ name: "monitor_health", arguments: { monitorId: "m1", ...WINDOW } });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(/CANARY/);
+    }
+  });
+
+  it("a failed inventory page does not echo monitor credentials in the error", async () => {
+    const client = await connect("p1", patched((req, res) =>
+      req.operationId === "list-monitors" && req.query.cursor
+        ? { status: 500, body: { data: [{ id: "m2", request: { headers: [{ name: "X-Api-Key", value: "PAGE_CANARY" }] } }] } }
+        : res));
+    const result = await client.callTool({ name: "project_inventory", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/CANARY/);
+  });
+
+  it("project_inventory does not return agent network addresses", async () => {
+    const client = await connect("p1", patched((req, res) => {
+      if (req.operationId === "list-agents-for-project") res.body.agents["fr-api-1"].meta = { id: "fr-api-1", remote_addr: "10.0.0.7_CANARY" };
+      return res;
+    }));
+    const result = await client.callTool({ name: "project_inventory", arguments: {} });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).not.toMatch(/CANARY/);
+    expect((result.structuredContent as any).data.agents.agents["fr-api-1"].meta).toEqual({ id: "fr-api-1" });
+  });
+});
+
 const CALLS: Record<string, Record<string, unknown>> = {
   monitor_health: { monitorId: "m1", ...WINDOW },
   project_inventory: {},
