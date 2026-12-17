@@ -406,6 +406,24 @@ describe("executeWorkflow", () => {
       expect(env.error?.message).toMatch(/no array at \/data/);
     });
 
+    it.each([undefined, null, "", "  "])("rejects more=true without a usable cursor (%s)", async cursor => {
+      const { inv, calls } = invoker(() => ok({ data: [1], meta: { more: true, next_cursor: cursor } }));
+      const env = await run(paged(), {}, inv, context().ctx);
+      expect(env.error?.code).toBe("PAGINATION_FAILED");
+      expect(calls).toHaveLength(1);
+      expect(env.data?.items).toBeUndefined();
+    });
+
+    it("does not present a first page as complete after access denial", async () => {
+      const { inv, calls } = invoker(req => req.query.cursor
+        ? {status: 403, body: {access_token: "SECRET-TOKEN"}} : ok(pages[""]));
+      const env = await run(paged(), {}, inv, context().ctx);
+      expect(env.error).toMatchObject({code: "PAGINATION_FAILED", httpStatus: 403});
+      expect(calls).toHaveLength(2);
+      expect(env.data?.items).toBeUndefined();
+      expect(JSON.stringify(env)).not.toContain("SECRET-TOKEN");
+    });
+
     it("rejects a failed page", async () => {
       const { inv } = invoker((req) => (req.query.cursor ? { status: 500, body: {} } : ok(pages[""])));
       const env = await run(paged(), {}, inv, context().ctx);

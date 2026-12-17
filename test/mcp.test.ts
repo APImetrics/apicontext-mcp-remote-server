@@ -13,10 +13,10 @@ import type { OperationInvoker, OperationRequest } from "../src/arazzo/types";
  * schemas, annotations, and output-schema validation are exercised exactly as
  * a client would see them. The API is faked at the OperationInvoker boundary.
  */
-async function connect(projectId: string | undefined, invoker: OperationInvoker) {
+async function connect(projectId: string | undefined | (() => string | undefined), invoker: OperationInvoker) {
   const server = new McpServer({ name: "test", version: "0.0.0" });
-  registerWorkflowTools(server, { getProjectId: () => projectId }, invoker);
-  registerApplyTools(server, { getProjectId: () => projectId }, invoker);
+  registerWorkflowTools(server, { getProjectId: typeof projectId === "function" ? projectId : () => projectId }, invoker);
+  registerApplyTools(server, { getProjectId: typeof projectId === "function" ? projectId : () => projectId }, invoker);
   registerDiscoveryTools(server);
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   await server.connect(serverT);
@@ -409,6 +409,57 @@ describe("MCP surface", () => {
 
     const both = await client.callTool({ name: "api_performance_overview", arguments: { ...WINDOW, lastMinutes: 5 } });
     expect((both.structuredContent as any).error.message).toMatch(/not both/);
+  });
+
+  it.each([true, false])("reports the original project on error, project switch = %s", async (change) => {
+    let project = "p1";
+    const client = await connect(() => project, { invoke: async () => {
+      if (change) project = "p2";
+      return { status: 403, body: { message: "Forbidden" } };
+    }});
+    const res = await client.callTool({ name: "recent_failures", arguments: {} });
+    await client.close();
+    const env = res.structuredContent as any;
+    const text = (res.content as any)[0].text;
+    expect(res.isError).toBe(true);
+    expect(env.status).toBe("error");
+    expect(env.lineage.projectId).toBe("p1");
+    expect(text.split("\n")[0]).toBe(`Status error · project p1 · ${env.error.code}`);
+    expect(env.warnings.some((w: {code: string}) => w.code === "PROJECT_CHANGED")).toBe(change);
+    expect(text.includes("PROJECT_CHANGED")).toBe(change);
+    expect(text).not.toContain("project p2");
+  });
+
+  it("explains an empty FAIL/WARNING search during a Slow-only window", async () => {
+    const categories: string[] = [];
+    const client = await connect("p1", { invoke: async req => {
+      const cat = req.query.result_category;
+      categories.push(cat);
+      const results = cat === "SLOW" ? [{ id: "slow1", meta: { result_category: cat } }] : [];
+      return { status: 200, body: { results, meta: { more: false, project_id: "p1" } } };
+    }});
+    const res = await client.callTool({name:"recent_failures",arguments:{}});
+    expect(res.isError).toBeFalsy();
+    expect(categories).toEqual(["FAIL","WARNING"]);
+    const report = (res.structuredContent as any).data.failures;
+    expect(report.latestFailure).toBeNull();
+    expect(report.note).toContain("SLOW");
+    expect((res.content as any)[0].text).toContain("SLOW");
+    await client.close();
+  });
+
+  it("keeps category exclusions visible when the text report is truncated", async () => {
+    const client = await connect("p1", { invoke: async req => {
+      const results = Array.from({ length: 20 }, (_, i) => ({
+        id: "r"+i, meta: {call_id:"m"+i, result:"x".repeat(2000), result_category:req.query.result_category},
+      }));
+      return {status:200,body:{results,meta:{more:false,project_id:"p1"}}};
+    }});
+    const res = await client.callTool({name:"recent_failures",arguments:{includeWarnings:false}});
+    const text = (res.content as any)[0].text;
+    expect(text).toContain("truncated");
+    expect(text).toContain("WARNING and SLOW results are excluded");
+    await client.close();
   });
 
   it("recent_failures groups paginated FAIL and WARNING results by monitor", async () => {

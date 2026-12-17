@@ -297,6 +297,9 @@ async function paginate(
       fail(`page ${page} cursor at ${spec.nextCursorPointer} is not a string`);
     }
     const more = spec.morePointer ? getPointer(body, spec.morePointer) : undefined;
+    if (more === true && (typeof cursor !== "string" || !cursor.trim())) {
+      fail(`page ${page} indicates more results but has no usable cursor`);
+    }
     const done = cursor === undefined || cursor === null || cursor === "" || more === false;
     return { items: items as unknown[], cursor: done ? undefined : (cursor as string) };
   };

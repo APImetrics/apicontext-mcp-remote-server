@@ -14,6 +14,9 @@ workflows:
       Start here during an incident. Lists FAIL (and optionally WARNING)
       results in the selected project for a time window, grouped by monitor:
       counts, first/last seen, locations, HTTP codes and sample result ids.
+      SLOW results are excluded. Groups are ranked by failure count.
+      latestFailure gives the newest dated FAIL with an ID across all groups,
+      including groups outside the limit, or null if none qualify.
       Default window is the last 60 minutes; give lastMinutes or from/to
       (UTC ISO 8601). Follow up with result_detail for evidence and
       find_monitoring_resources for names and schedules. Read-only.
