@@ -113,7 +113,7 @@ ask it to, run monitors and change their configuration.</p>
 <p class="eyebrow">After you sign in, you will be sent to</p>
 <p class="dest">${escapeHtml(describeRedirect(redirectUri))}</p>
 </div>
-<p class="note">Only continue if you started connecting this application yourself, just now, and you recognise that
+<p class="note">Only continue if you started connecting this application yourself, just now, and you recognize that
 address. If someone sent you this link, cancel.</p>
 <form method="post" action="/consent">
 <input type="hidden" name="login" value="${escapeHtml(loginId)}">

@@ -23,7 +23,7 @@ const SCOPES = "openid profile email offline_access";
  * Build the Auth0 Universal Login URL. `audience` makes Auth0 mint a JWT the
  * APImetrics API accepts; `offline_access` yields a refresh token so sessions
  * persist. `state` round-trips our internal OAuth request; `redirect_uri` is
- * this server's /callback. We add PKCE for defence in depth.
+ * this server's /callback. We add PKCE for defense in depth.
  */
 export function buildAuthorizeUrl(
   env: Env,

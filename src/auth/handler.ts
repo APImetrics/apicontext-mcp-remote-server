@@ -47,7 +47,7 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
   r.get("/callback", async (req, res) => {
     const q = req.query as Record<string, string | undefined>;
     if (q.error) {
-      // Auth0 could not sign the user in (or they cancelled there): send them back to the client with the error, so it
+      // Auth0 could not sign the user in (or they canceled there): send them back to the client with the error, so it
       // stops waiting. Only when the login is this browser's; otherwise just say what happened.
       try {
         if (!q.state) throw new LoginError("Missing state");
