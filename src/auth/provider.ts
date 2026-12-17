@@ -124,10 +124,10 @@ export class ApimOAuthProvider implements OAuthServerProvider {
    * them: on to Auth0 if they agreed, back to the client with access_denied if not.
    *
    * Agreeing moves the login, atomically, to a new id derived from the old (approvedLoginId), which is the state
-   * Auth0 returns to /callback; /callback consumes it there. Cancelling consumes the login wherever it is, so a Cancel
+   * Auth0 returns to /callback; /callback consumes it there. Canceling consumes the login wherever it is, so a Cancel
    * always wins: sent with an Allow, or after one (the user went back), it withdraws the approval. A repeated Allow
    * (a double click) finds the approved login and is sent to the same place. Nothing is ever written back under an
-   * id once it is gone, so neither a cancelled nor a finished login can return.
+   * id once it is gone, so neither a canceled nor a finished login can return.
    */
   async decideConsent(loginId: string, allow: boolean, req: Request, res: Response): Promise<string> {
     const approvedId = approvedLoginId(loginId);
@@ -240,7 +240,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     resource?: URL,
   ): Promise<OAuthTokens> {
     // As in exchangeAuthorizationCode: validate on a read, then claim. A refresh token is used once; the record
-    // stays, marked used, so a second use is recognised as a replay: either the token was stolen and the thief
+    // stays, marked used, so a second use is recognized as a replay: either the token was stolen and the thief
     // got in first, or the legitimate client is now behind a thief. Either way nothing issued on this grant can
     // be trusted, so the grant is revoked (OAuth 2.1 refresh token rotation) and the user signs in again.
     const key = hashToken(refreshToken);
@@ -282,7 +282,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
    * RFC 7009. Revoking a refresh token ends the authorization it belongs to:
    * the grant goes, and with it every access token and successor refresh
    * token. The token record itself stays (if used, with its replay marker)
-   * so that a later replay of it is still recognised as one. Revoking an
+   * so that a later replay of it is still recognized as one. Revoking an
    * access token removes just that token.
    */
   async revokeToken(client: OAuthClientInformationFull, request: OAuthTokenRevocationRequest): Promise<void> {
@@ -341,7 +341,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
   }
 
   /**
-   * Auth0 sent the user back with an error instead of a code (they cancelled, or could not sign in): tell the client,
+   * Auth0 sent the user back with an error instead of a code (they canceled, or could not sign in): tell the client,
    * so it stops waiting, rather than leave the user on a page of ours.
    */
   async failLogin(state: string, error: string, description: string | undefined, req: Request, res: Response): Promise<string> {
@@ -363,7 +363,7 @@ export class ApimOAuthProvider implements OAuthServerProvider {
     return pending;
   }
 
-  /** The user cancelled on the consent page: remove the login's cookie and tell the client access_denied. */
+  /** The user canceled on the consent page: remove the login's cookie and tell the client access_denied. */
   private decline(pending: PendingLogin, res: Response): string {
     clearBinding(res, pending.bindingKey, this.secureCookies);
     return errorRedirect(pending, "access_denied", "The user declined to connect the application");

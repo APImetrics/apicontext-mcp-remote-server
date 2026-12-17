@@ -89,7 +89,7 @@ export interface AuthCodeRecord {
 /**
  * An access or refresh token we issued, keyed by its hash. A refresh token is
  * kept after use, marked with `usedAt`, until it would have expired: a second
- * use is then recognisable as a replay (exchangeRefreshToken).
+ * use is then recognizable as a replay (exchangeRefreshToken).
  */
 export interface TokenRecord {
   kind: "access" | "refresh";

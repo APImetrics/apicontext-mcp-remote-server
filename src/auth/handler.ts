@@ -2,6 +2,7 @@ import express, { Router, type RequestHandler } from "express";
 import type { ApimOAuthProvider } from "./provider";
 import { LoginError } from "./provider";
 import { ICON_PNG } from "./icon";
+import { LOGO_PNG } from "./logo";
 import { privacyNoticeHtml } from "./privacy";
 
 /**
@@ -46,7 +47,7 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
   r.get("/callback", async (req, res) => {
     const q = req.query as Record<string, string | undefined>;
     if (q.error) {
-      // Auth0 could not sign the user in (or they cancelled there): send them back to the client with the error, so it
+      // Auth0 could not sign the user in (or they canceled there): send them back to the client with the error, so it
       // stops waiting. Only when the login is this browser's; otherwise just say what happened.
       try {
         if (!q.state) throw new LoginError("Missing state");
@@ -84,6 +85,10 @@ export function authRouter(provider: ApimOAuthProvider, consentLimit: RequestHan
       res.set("cache-control", "public, max-age=86400").type("image/png").send(ICON_PNG);
     });
   }
+  // The wordmark shown at the top of the consent page and privacy notice (src/auth/page.ts).
+  r.get("/logo.png", (_req, res) => {
+    res.set("cache-control", "public, max-age=86400").type("image/png").send(LOGO_PNG);
+  });
   // The icon's earlier address, still named by sessions that started before it moved.
   r.get("/icon.svg", (_req, res) => {
     res.redirect(301, "/icon.png");
