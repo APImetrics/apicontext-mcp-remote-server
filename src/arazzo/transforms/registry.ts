@@ -9,10 +9,12 @@ import { buildRegionalEvidence, normalizePerformanceGroups } from "./performance
 import { planMonitoringConfiguration } from "./planner/planMonitoringConfiguration";
 import { summarizeRunOutcome } from "./runOutcome";
 import { findResources } from "./findResources";
+import { hostnameFindings } from "./hostnameFindings";
 import { summarizeFailures } from "./failures";
 import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
 import { publicAgents, publicMonitorIdentity, publicMonitorInventory } from "./inventoryExposure";
+import { performanceQuality } from "./performanceQuality";
 
 export { TransformInputError };
 
@@ -58,6 +60,12 @@ const all: Transform[] = [
     apply: (a) => publicMonitorInventory(a),
   },
   {
+    name: "performanceQuality",
+    description: "Annotate conflicting performance coverage and sample counts without inferring health.",
+    requiredArgs: ["results", "window", "requestedFrom", "requestedTo"],
+    apply: (a) => performanceQuality(a),
+  },
+  {
     name: "inventorySummary",
     description: "Counts monitors by type, workflows, schedules and agents.",
     requiredArgs: ["monitors", "workflows", "schedules", "agents"],
@@ -93,6 +101,12 @@ const all: Transform[] = [
     description: "Filter inventory by name/url/tag/type/ids with schedule and workflow membership.",
     requiredArgs: ["monitors", "workflows", "schedules", "filters"],
     apply: (a) => findResources(a),
+  },
+  {
+    name: "hostnameFindings",
+    description: "Find recent existing failure evidence for an exact hostname; never asserts overall health.",
+    requiredArgs: ["hostname", "failures", "warnings", "slow", "window"],
+    apply: (a) => hostnameFindings(a),
   },
   {
     name: "summarizeFailures",

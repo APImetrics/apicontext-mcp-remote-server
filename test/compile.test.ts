@@ -47,6 +47,7 @@ describe("compile — repository workflows", () => {
       "brand_market_monitoring_setup",
       "browser_performance_overview",
       "find_monitoring_resources",
+      "hostname_recent_findings",
       "monitor_health",
       "project_inventory",
       "recent_failures",

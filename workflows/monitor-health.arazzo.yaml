@@ -17,6 +17,11 @@ workflows:
       in the selected project. Use for questions like "how healthy has monitor X
       been over the last day?". Give a window as lastMinutes (e.g. 60) or as
       from/to UTC ISO 8601 timestamps. Requires select_project first.
+      Check that the returned data window matches the requested window before
+      drawing time-specific conclusions. Missing, malformed, or conflicting
+      windows and sample counts make comparisons uncertain. Aggregates across
+      selected locations do not establish the health of unobserved locations,
+      the rest of a time window, or the cause of a failure.
     inputs:
       type: object
       additionalProperties: false
@@ -87,6 +92,13 @@ workflows:
         args:
           results: $steps.getPerformance.outputs.results
           kind: api
+      evidenceQuality:
+        name: performanceQuality
+        args:
+          results: $steps.getPerformance.outputs.results
+          window: $steps.getPerformance.outputs.window
+          requestedFrom: $derived.window.from
+          requestedTo: $derived.window.to
 
     x-apicontext-derived-inputs:
       window:
@@ -101,4 +113,4 @@ workflows:
       windowFrom: $derived.window.from
       windowTo: $derived.window.to
 
-    x-apicontext-summary: "Monitor {$inputs.monitorId}: performance from {$derived.window.from} to {$derived.window.to}."
+    x-apicontext-summary: "Monitor {$inputs.monitorId}: performance query returned. Check the returned window and evidence quality before drawing conclusions."

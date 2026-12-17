@@ -78,7 +78,7 @@ const fakeApi = (calls: OperationRequest[] = []): OperationInvoker => ({
           ? req.query.cursor
             ? { status: 200, body: { results: [item("f2", 503)], meta: { next_cursor: null, more: false, project_id: "p1" } } }
             : { status: 200, body: { results: [item("f1", 503)], meta: { next_cursor: "c2", more: true, project_id: "p1" } } }
-          : { status: 200, body: { results: [item("w1", 200)], meta: { next_cursor: null, more: false, project_id: "p1" } } };
+          : { status: 200, body: { results: [item(cat === "SLOW" ? "s1" : "w1", 200)], meta: { next_cursor: null, more: false, project_id: "p1" } } };
       }
       case "run-monitor":
         return { status: 200, body: { call_id: "m1", location_id: req.body && (req.body as any).location_id ? (req.body as any).location_id : "fr-api-1", result_id: "r1" } };
@@ -215,6 +215,7 @@ const CALLS: Record<string, Record<string, unknown>> = {
   find_monitoring_resources: { query: "checkout" },
   run_and_collect: { monitorId: "m1", locationId: "fr-api-1" },
   recent_failures: { lastMinutes: 30 },
+  hostname_recent_findings: { hostname: "ex.com", ...WINDOW },
   result_detail: { resultId: "r1" },
   api_performance_overview: { ...WINDOW },
   browser_performance_overview: { ...WINDOW, locationIds: ["fr-www-1"] },
@@ -500,5 +501,60 @@ describe("MCP surface", () => {
     });
     const text = JSON.stringify(res);
     for (const secret of ["SUPERSECRET", "SECRETCOOKIE", "4111111111111111", "customer data"]) expect(text).not.toContain(secret);
+  });
+});
+
+describe("hostname recent findings integration", () => {
+  it("returns only matching in-window evidence using the registered read-only workflow", async () => {
+    const calls: OperationRequest[] = [];
+    const client = await connect("p1", fakeApi(calls));
+    try {
+      const list = await client.listTools();
+      const tool = list.tools.find((t) => t.name === "hostname_recent_findings");
+      expect(tool?.annotations?.readOnlyHint).toBe(true);
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "ex.com", from: "2026-10-10T07:00:00Z", to: "2026-10-10T08:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(reply.isError).not.toBe(true);
+      expect(body.status).toBe("ok");
+      expect(body.lineage.projectId).toBe("p1");
+      expect(body.data.findings.findings.map((x: any) => x.resultId).sort()).toEqual(["f1", "f2", "s1", "w1"]);
+      expect(body.data.findings.coverage).toBe("incomplete");
+      expect(body.data.findings.note).toMatch(/does not mean/);
+      expect(calls.filter((c) => c.operationId === "list-results")).toHaveLength(4);
+      expect(JSON.stringify(body)).not.toContain("SUPERSECRET");
+    } finally { await client.close(); }
+  });
+  it("does not conflate stale evidence or other hosts with current hostname evidence", async () => {
+    const client = await connect("p1", fakeApi());
+    try {
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "other.example", from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(body.data.findings.findings).toEqual([]);
+      expect(body.data.findings.coverage).toBe("incomplete");
+    } finally { await client.close(); }
+  });
+  it("refuses project-scoped diagnosis without an explicitly selected project", async () => {
+    const calls: OperationRequest[] = [];
+    const client = await connect(undefined, fakeApi(calls));
+    try {
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "ex.com", from: "2026-10-10T07:00:00Z", to: "2026-10-10T08:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(body.error.code).toBe("PROJECT_NOT_SELECTED");
+      expect(calls).toHaveLength(0);
+    } finally { await client.close(); }
+  });
+});
+
+describe("hostname findings incomplete sources", () => {
+  it("does not return an apparently complete empty answer when a result page is denied", async () => {
+    const base = fakeApi();
+    const invoker: OperationInvoker = { invoke: async (req) => req.operationId === "list-results" && req.query.cursor ? { status: 403, body: {} } : base.invoke(req) };
+    const client = await connect("p1", invoker);
+    try {
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "ex.com", from: "2026-10-10T07:00:00Z", to: "2026-10-10T08:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(body.status).not.toBe("ok");
+      expect(body.data?.findings?.findings).toBeUndefined();
+    } finally { await client.close(); }
   });
 });
