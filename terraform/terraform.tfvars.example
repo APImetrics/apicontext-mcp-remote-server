@@ -7,7 +7,7 @@
 # Who may release new versions with deploy.sh, besides GitHub Actions, per environment
 deployers = {
   qc = [
-    "user:neil.gall@apicontext.com",
+    "user:deployer@example.com",
   ]
   prod = []
 }

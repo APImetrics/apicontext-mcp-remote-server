@@ -11,7 +11,7 @@ variable "cloudflare_api_token" {
 }
 
 variable "deployers" {
-  description = "Who may release new versions with deploy.sh, per environment (workspace name → IAM members such as \"user:neil.gall@apicontext.com\"). Keyed by environment so QC release rights never carry over to prod. Whoever runs Terraform as project owner does not need to be listed."
+  description = "Who may release new versions with deploy.sh, per environment (workspace name → IAM members such as \"user:deployer@example.com\"). Keyed by environment so QC release rights never carry over to prod. Whoever runs Terraform as project owner does not need to be listed."
   type        = map(list(string))
   default     = {}
 }
