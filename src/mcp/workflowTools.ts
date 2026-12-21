@@ -49,7 +49,9 @@ export function present(env: WorkflowEnvelope) {
     lines.push(`Error ${env.error.code}${env.error.stepId ? ` at step ${env.error.stepId}` : ""}: ${env.error.message}`);
   }
   for (const w of env.warnings) lines.push(`Warning ${w.code}: ${w.message}`);
-  if (env.status !== "error") {
+  // Errors normally carry no data, but a partially resolved error envelope does
+  // (e.g. the Result ID of a run that is still pending); show it there too.
+  if (env.status !== "error" || Object.keys(env.data).length > 0) {
     const data = JSON.stringify(env.data, null, 2);
     lines.push(data.length > MAX_TEXT_CHARS ? `${data.slice(0, MAX_TEXT_CHARS)}\n… (truncated; full data in structured content)` : data);
   }

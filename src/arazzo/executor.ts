@@ -120,6 +120,9 @@ export async function executeWorkflow(
     return res;
   };
 
+  // Accumulates as steps run; the error path reads whatever resolved so far.
+  const scope: ExpressionScope = { inputs: {}, derived: {}, steps: {} };
+
   try {
     if (wf.projectScoped && !ctx.projectId) {
       throw new WorkflowError(
@@ -128,8 +131,7 @@ export async function executeWorkflow(
       );
     }
 
-    const inputs = validateInputs(wf.inputs, rawInputs);
-    const scope: ExpressionScope = { inputs, derived: {}, steps: {} };
+    scope.inputs = validateInputs(wf.inputs, rawInputs);
     for (const [key, ref] of Object.entries(wf.derived ?? {})) {
       const args = resolveStrict(ref.args, scope, { field: `x-apicontext-derived-inputs.${key}` }, optional) as Record<string, unknown>;
       try {
@@ -258,13 +260,45 @@ export async function executeWorkflow(
       // Internal-only diagnostic for unexpected failures; never returned to the client.
       internal: e instanceof WorkflowError ? undefined : String(e),
     });
-    return {
+    // Best-effort partial resolution: outputs and lineage from steps that already
+    // succeeded survive the error, so a run that was started keeps its Result ID.
+    // Transforms summarize a completed result and are skipped on this path.
+    scope.response = undefined;
+    let data: Record<string, unknown> = {};
+    try {
+      data = resolveOutputsPartial(wf.outputs, scope);
+    } catch (resolveError) {
+      // Only an unexpected (non-WorkflowError) failure lands here. The envelope contract is never to throw,
+      // so report what we have and log the cause.
+      log({ event: "workflow.partial_resolution_error", internal: String(resolveError) });
+    }
+    const envelope: WorkflowEnvelope = {
       status: "error",
-      data: {},
-      summary: `${wf.workflowId} failed: ${err.message}`,
+      data,
+      summary: "",
       ...base(),
       error: err,
     };
+    // With no step executed (bad input, no project selected) there is nothing to trace; resolving lineage
+    // would only add LINEAGE_UNRESOLVED noise.
+    if (stepsExecuted > 0) envelope.lineage.sourceIds = resolveLineage(wf, scope, warnings);
+    envelope.summary = renderErrorSummary(wf, scope, `${wf.workflowId} failed: ${err.message}`);
+    if (Object.keys(wf.outputs).length > 0 || Object.keys(wf.transforms).length > 0) {
+      const transformsNote =
+        Object.keys(wf.transforms).length > 0 ? " Transforms summarize a completed result and were not run." : "";
+      warnings.push(
+        succeeded.size > 0 && Object.keys(data).length > 0
+          ? {
+              code: "PARTIAL_RESULT",
+              message: `Steps before the failure produced results, included in data. Some steps may have completed and any work they started may still be in progress; check before repeating it.${transformsNote}`,
+            }
+          : {
+              code: "NO_RESULTS",
+              message: `The workflow failed before producing any of its declared results. No result id was received, so the state of any run is unknown; check before retrying.${transformsNote}`,
+            },
+      );
+    }
+    return envelope;
   }
 }
 
@@ -388,6 +422,20 @@ function resolveOutputs(outputs: Record<string, string>, scope: ExpressionScope,
   return out;
 }
 
+/** Like `resolveOutputs`, but keeps the keys that resolve and skips the rest (error path). */
+function resolveOutputsPartial(outputs: Record<string, string>, scope: ExpressionScope): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [name, expr] of Object.entries(outputs)) {
+    try {
+      out[name] = resolveStrict(expr, scope, { field: `outputs.${name}` });
+    } catch (e) {
+      // An unresolved output is expected here; PARTIAL_RESULT / NO_RESULTS on the error envelope report it.
+      if (!(e instanceof WorkflowError)) throw e;
+    }
+  }
+  return out;
+}
+
 function pickAction(actions: ManifestAction[], scope: ExpressionScope): ManifestAction | undefined {
   return actions.find((a) => !a.criteria?.length || a.criteria.every((c) => evaluateCondition(c.condition, scope)));
 }
@@ -445,6 +493,19 @@ function renderSummary(
     return String(resolveStrict(wf.summaryTemplate, scope, { field: "x-apicontext-summary" }));
   } catch {
     warnings.push({ code: "SUMMARY_UNRESOLVED", message: "Summary template did not resolve; using default" });
+    return fallback;
+  }
+}
+
+/**
+ * Error-path summary: the failure line, followed by the template when it still resolves, so the summary
+ * never reads like a success.
+ */
+function renderErrorSummary(wf: ManifestWorkflow, scope: ExpressionScope, fallback: string): string {
+  if (!wf.summaryTemplate) return fallback;
+  try {
+    return `${fallback} ${String(resolveStrict(wf.summaryTemplate, scope, { field: "x-apicontext-summary" }))}`;
+  } catch {
     return fallback;
   }
 }
