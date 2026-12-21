@@ -12,7 +12,7 @@
 # Releases are NOT done here: deploy.sh builds the code and points the service at the new image (step 5 ignores
 # image changes so Terraform never rolls a release back).
 #
-# Unlike the compliance dashboard this plan was copied from, there is no Google sign-in (IAP) in front: MCP clients
+# There is no Google sign-in (IAP) in front: MCP clients
 # and the Auth0 callback must reach the server anonymously, and the server is its own OAuth 2.1 authorization server.
 # And the store is Firestore rather than Cloud SQL: small documents with a lifetime, no queries to speak of.
 
@@ -143,8 +143,8 @@ resource "google_project_iam_member" "runtime_firestore" {
 
 # ---------- 5. Cloud Run ----------
 # Where `gcloud run deploy --source` (deploy.sh) keeps the images it builds. gcloud would create this itself, but
-# then the person releasing would need permission to create repositories. In apimetrics-qc the compliance
-# dashboard's Terraform already made it, so it is only created here when the environment asks for it
+# then the person releasing would need permission to create repositories. In apimetrics-qc it already
+# exists, so it is only created here when the environment asks for it
 # (create_source_deploy_repository in environments.tf).
 resource "google_artifact_registry_repository" "source_deploy" {
   count         = local.env.create_source_deploy_repository ? 1 : 0
@@ -421,8 +421,8 @@ resource "google_service_account_iam_member" "deployer_acts_as_runtime" {
 # prod-deploy.yml runs deploy.sh through deploy.yml. It signs in to Google Cloud with a short-lived token GitHub issues
 # for that workflow run (Workload Identity Federation): no key is created or stored anywhere. Only runs of the named
 # repository on that one branch are accepted, and they act as the deployer account, which has exactly the deployer
-# permissions above. The pool and account are named after the service because the compliance dashboard already owns
-# a pool called "github" and an account called "github-deployer" in apimetrics-qc.
+# permissions above. The pool and account are named after the service so they cannot
+# collide with others in the same project.
 resource "google_service_account" "github_deployer" {
   count        = local.github_releases ? 1 : 0
   account_id   = "${local.env.service_name}-deployer"
