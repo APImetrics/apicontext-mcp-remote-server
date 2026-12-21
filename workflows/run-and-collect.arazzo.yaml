@@ -20,7 +20,8 @@ workflows:
       monitor id), including when it times out or fails with RETRY_LIMIT; the
       run is still pending, so call result_detail with that resultId to check
       later instead of triggering a new run. A response without a resultId
-      means no run was started.
+      means no result id was received, so the state of any run is unknown:
+      check before retrying.
       Requires select_project first.
     inputs:
       type: object

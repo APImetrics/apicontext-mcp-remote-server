@@ -264,7 +264,14 @@ export async function executeWorkflow(
     // succeeded survive the error, so a run that was started keeps its Result ID.
     // Transforms summarize a completed result and are skipped on this path.
     scope.response = undefined;
-    const data = resolveOutputsPartial(wf.outputs, scope);
+    let data: Record<string, unknown> = {};
+    try {
+      data = resolveOutputsPartial(wf.outputs, scope);
+    } catch (resolveError) {
+      // Only an unexpected (non-WorkflowError) failure lands here. The envelope contract is never to throw,
+      // so report what we have and log the cause.
+      log({ event: "workflow.partial_resolution_error", internal: String(resolveError) });
+    }
     const envelope: WorkflowEnvelope = {
       status: "error",
       data,
@@ -272,17 +279,23 @@ export async function executeWorkflow(
       ...base(),
       error: err,
     };
-    envelope.lineage.sourceIds = resolveLineage(wf, scope, warnings);
+    // With no step executed (bad input, no project selected) there is nothing to trace; resolving lineage
+    // would only add LINEAGE_UNRESOLVED noise.
+    if (stepsExecuted > 0) envelope.lineage.sourceIds = resolveLineage(wf, scope, warnings);
     envelope.summary = renderErrorSummary(wf, scope, `${wf.workflowId} failed: ${err.message}`);
-    if (Object.keys(wf.outputs).length > 0) {
+    if (Object.keys(wf.outputs).length > 0 || Object.keys(wf.transforms).length > 0) {
+      const transformsNote =
+        Object.keys(wf.transforms).length > 0 ? " Transforms summarize a completed result and were not run." : "";
       warnings.push(
-        Object.keys(data).length > 0
+        succeeded.size > 0 && Object.keys(data).length > 0
           ? {
               code: "PARTIAL_RESULT",
-              message:
-                "Steps before the failure produced results, included in data. Any run they started may still be in progress; check it later instead of triggering a new run.",
+              message: `Steps before the failure produced results, included in data. Some steps may have completed and any work they started may still be in progress; check before repeating it.${transformsNote}`,
             }
-          : { code: "NO_RESULTS", message: "The workflow failed before producing any of its declared results; no run was started." },
+          : {
+              code: "NO_RESULTS",
+              message: `The workflow failed before producing any of its declared results. No result id was received, so the state of any run is unknown; check before retrying.${transformsNote}`,
+            },
       );
     }
     return envelope;
@@ -415,8 +428,9 @@ function resolveOutputsPartial(outputs: Record<string, string>, scope: Expressio
   for (const [name, expr] of Object.entries(outputs)) {
     try {
       out[name] = resolveStrict(expr, scope, { field: `outputs.${name}` });
-    } catch {
-      // PARTIAL_RESULT / NO_RESULTS on the error envelope report the outcome.
+    } catch (e) {
+      // An unresolved output is expected here; PARTIAL_RESULT / NO_RESULTS on the error envelope report it.
+      if (!(e instanceof WorkflowError)) throw e;
     }
   }
   return out;
@@ -483,11 +497,14 @@ function renderSummary(
   }
 }
 
-/** Error-path summary: the template when it still resolves, else the caller's fallback error line. */
+/**
+ * Error-path summary: the failure line, followed by the template when it still resolves, so the summary
+ * never reads like a success.
+ */
 function renderErrorSummary(wf: ManifestWorkflow, scope: ExpressionScope, fallback: string): string {
   if (!wf.summaryTemplate) return fallback;
   try {
-    return String(resolveStrict(wf.summaryTemplate, scope, { field: "x-apicontext-summary" }));
+    return `${fallback} ${String(resolveStrict(wf.summaryTemplate, scope, { field: "x-apicontext-summary" }))}`;
   } catch {
     return fallback;
   }
