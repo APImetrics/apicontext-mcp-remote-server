@@ -1,4 +1,4 @@
-# One Terraform workspace per environment, as in APIm/infrastructure: the workspace name picks the settings below, and
+# One Terraform workspace per environment: the workspace name picks the settings below, and
 # the GCS backend keeps each workspace's state apart (mcp/qc.tfstate, mcp/prod.tfstate).
 #   terraform workspace select qc      # or prod
 # Everything Google-side is named from service_name and lives in that environment's project, so the two never meet.
@@ -26,7 +26,7 @@ locals {
       auth0_domain    = "qc-auth.apimetrics.io"
       auth0_client_id = "vhXNzBAyCoKd6hyWVEO9gqrjyb03CD2X" # Auth0 app "APIContext MCP (QC)"
       api_base_url    = "https://qc-client.apimetrics.io"
-      # The compliance dashboard's Terraform already made cloud-run-source-deploy in apimetrics-qc
+      # cloud-run-source-deploy already exists in this project, managed outside this plan
       create_source_deploy_repository = false
       # The branch whose pushes GitHub Actions releases to this environment (.github/workflows/qc-deploy.yml)
       release_branch = "develop"
@@ -37,11 +37,11 @@ locals {
       service_name = "apicontext-mcp-prod"
       domains      = ["mcp.apimetrics.io", "mcp.apicontext.com"]
       dns_record_import_ids = {
-        # A CNAME to cname.getgram.ai, the old prototype: adopted, and made the A record on the same apply
+        # A record that existed before this plan: adopted, and made the A record on the same apply
         "mcp.apicontext.com" = "9169daeb748adeafda35917a71eb9efe"
       }
       auth0_domain    = "auth.apimetrics.io"               # custom domain of the apimetrics.auth0.com tenant
-      auth0_client_id = "cAI3EH9OZdlAqU7NvDa57fHkAMYGAXkW" # Auth0 app "APIContext MCP (Prod)", APIm/infrastructure/auth0/mcp.tf
+      auth0_client_id = "cAI3EH9OZdlAqU7NvDa57fHkAMYGAXkW" # Auth0 app "APIContext MCP (Prod)", managed in the platform's infrastructure repository
       api_base_url    = "https://client.apimetrics.io"
       # Nothing has made cloud-run-source-deploy in viatests (checked 2026-11-12), so Terraform creates it
       create_source_deploy_repository = true

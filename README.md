@@ -327,8 +327,7 @@ access.
 `terraform/` builds the hosting (secrets, service account, Firestore database and TTL policies, the Cloud Run
 service, the load balancer and its certificate; engineer's notes in `terraform/README.md`) and `deploy.sh` releases
 the code to it with `gcloud run deploy --source .` using the `Dockerfile`. Terraform also keeps the domains' DNS
-records in Cloudflare; the Auth0 applications are managed in the APIm repo, `../APIm/infrastructure/auth0` when the two
-repos are checked out side by side.
+records in Cloudflare; the Auth0 applications are managed in the platform's infrastructure repository.
 
 Each environment is a Terraform workspace (`qc`, `prod`); its project, region, domains, Auth0 and API settings are in
 `terraform/environments.tf`.
@@ -338,14 +337,14 @@ Each environment is a Terraform workspace (`qc`, `prod`); its project, region, d
 cd terraform && terraform init
 terraform workspace select qc    # or prod
 export TF_VAR_cloudflare_api_token='…'   # Zone → DNS → Edit on apimetrics.io and apicontext.com (the A records)
-TF_VAR_auth0_client_secret='…' terraform apply   # first: the apicontext.com prerequisites in terraform/README.md
+TF_VAR_auth0_client_secret='…' terraform apply
 
 # Each release (typecheck and tests first; nothing is released if one fails)
 ./deploy.sh --check              # what would be released, and to where
 ./deploy.sh
 ```
 
-Branches and releases follow the `APIm` repo:
+Branches and releases:
 
 | Branch | Environment | Released by |
 | --- | --- | --- |
