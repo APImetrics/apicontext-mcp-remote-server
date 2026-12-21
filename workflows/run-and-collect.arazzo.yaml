@@ -15,9 +15,12 @@ workflows:
       from one agent location) and wait for the result. Returns whether it
       passed, the result category (PASS, SLOW, WARNING or FAIL), the location
       that ran it and the result id. This starts a real run of the monitor.
-      Typically completes in 10–40 seconds and waits up to about 60; if it
-      times out or fails with RETRY_LIMIT, call result_detail with the
-      returned resultId to check later.
+      Typically completes in 10–40 seconds and waits up to about 60. Once the
+      trigger succeeds, the response always carries the resultId (and the
+      monitor id), including when it times out or fails with RETRY_LIMIT; the
+      run is still pending, so call result_detail with that resultId to check
+      later instead of triggering a new run. A response without a resultId
+      means no run was started.
       Requires select_project first.
     inputs:
       type: object

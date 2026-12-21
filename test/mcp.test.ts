@@ -6,6 +6,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerWorkflowTools } from "../src/mcp/workflowTools";
 import { registerDiscoveryTools } from "../src/mcp/discoveryTools";
 import { registerApplyTools } from "../src/mcp/applyTools";
+import { TransportError } from "../src/arazzo/errors";
 import type { OperationInvoker, OperationRequest } from "../src/arazzo/types";
 
 /**
@@ -264,6 +265,32 @@ describe("MCP surface", () => {
     expect(env.quality.retries).toBe(2);
     expect(env.lineage.sourceIds).toEqual({ monitorId: "m1", resultId: "r1" });
   }, 15_000);
+
+  it("run_and_collect keeps the Result ID of a started run when the poll times out", async () => {
+    // A transport timeout on the poll is the fast way to exercise the timeout
+    // branch end to end; RETRY_LIMIT itself is covered by the executor tests
+    // with retryAfter: 0.
+    const api: OperationInvoker = {
+      invoke: async (req) => {
+        if (req.operationId === "run-monitor") {
+          return { status: 200, body: { call_id: "m1", location_id: "fr-api-1", result_id: "r1" } };
+        }
+        throw new TransportError("TIMEOUT", "poll timed out");
+      },
+    };
+    const client = await connect("p1", api);
+    const res = await client.callTool({ name: "run_and_collect", arguments: CALLS.run_and_collect });
+    const env = res.structuredContent as any;
+    expect(res.isError).toBe(true);
+    expect(env.status).toBe("error");
+    expect(env.error.code).toBe("TIMEOUT");
+    expect(env.data.resultId).toBe("r1");
+    expect(env.lineage.sourceIds).toEqual({ monitorId: "m1", resultId: "r1" });
+    expect(env.warnings).toContainEqual(expect.objectContaining({ code: "PARTIAL_RESULT" }));
+    expect(env.summary).toMatch(/Ran monitor m1; result r1\./);
+    // The text rendering shows the Result ID too, not just structuredContent.
+    expect((res.content as any)[0].text).toContain("r1");
+  });
 
   it("find_monitoring_resources returns ids with membership and refuses an empty filter", async () => {
     const client = await connect("p1", fakeApi());

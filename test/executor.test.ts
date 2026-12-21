@@ -265,6 +265,41 @@ describe("executeWorkflow", () => {
     expect(calls).toHaveLength(3);
   });
 
+  it("keeps the Result ID of a started run when the poll gives up (RETRY_LIMIT)", async () => {
+    const wf = workflow({
+      inputs: { type: "object", required: ["monitorId"], properties: { monitorId: { type: "string" } } },
+      steps: [
+        step({
+          stepId: "run",
+          method: "POST",
+          pathTemplate: "/monitors/{id}/run",
+          parameters: [{ name: "id", in: "path", value: "$inputs.monitorId" }],
+          outputs: { resultId: "$response.body#/result_id" },
+        }),
+        step({
+          stepId: "collect",
+          pathTemplate: "/results/{key}",
+          parameters: [{ name: "key", in: "path", value: "$steps.run.outputs.resultId" }],
+          successCriteria: [{ condition: "$response.body#/state == 'done'" }],
+          onFailure: [{ type: "retry", retryAfter: 0, retryLimit: 2 }],
+        }),
+      ],
+      outputs: { resultId: "$steps.run.outputs.resultId" },
+      lineage: { monitorId: "$inputs.monitorId", resultId: "$steps.run.outputs.resultId" },
+      summaryTemplate: "Ran monitor {$inputs.monitorId}; result {$steps.run.outputs.resultId}.",
+    });
+    const { inv, calls } = invoker((req) => (req.operationId === "op-run" ? ok({ result_id: "r1" }) : ok({ state: "running" })));
+    const env = await run(wf, { monitorId: "m1" }, inv, context().ctx);
+
+    expect(env.status).toBe("error");
+    expect(env.error?.code).toBe("RETRY_LIMIT");
+    expect(env.data).toEqual({ resultId: "r1" });
+    expect(env.lineage.sourceIds).toEqual({ monitorId: "m1", resultId: "r1" });
+    expect(env.summary).toBe("Ran monitor m1; result r1.");
+    expect(env.warnings).toContainEqual(expect.objectContaining({ code: "PARTIAL_RESULT" }));
+    expect(calls).toHaveLength(4);
+  });
+
   it("returns STEP_FAILED with a sanitized upstream detail", async () => {
     const wf = workflow({ steps: [step({ stepId: "a", successCriteria: [{ condition: "$statusCode == 200" }] })] });
     const { inv } = invoker(() => ({ status: 403, body: { message: "forbidden", access_token: "SECRET-TOKEN" } }));
@@ -273,6 +308,34 @@ describe("executeWorkflow", () => {
     expect(env.error?.detail).toContain("forbidden");
     expect(env.error?.detail).not.toContain("SECRET-TOKEN");
     expect(env.data).toEqual({});
+  });
+
+  it("says no run was started when the trigger itself fails", async () => {
+    const wf = workflow({
+      inputs: { type: "object", required: ["monitorId"], properties: { monitorId: { type: "string" } } },
+      steps: [
+        step({
+          stepId: "run",
+          method: "POST",
+          pathTemplate: "/monitors/{id}/run",
+          parameters: [{ name: "id", in: "path", value: "$inputs.monitorId" }],
+          outputs: { resultId: "$response.body#/result_id" },
+        }),
+      ],
+      outputs: { resultId: "$steps.run.outputs.resultId" },
+      lineage: { monitorId: "$inputs.monitorId", resultId: "$steps.run.outputs.resultId" },
+    });
+    const { inv } = invoker(() => ({ status: 500, body: {} }));
+    const env = await run(wf, { monitorId: "m1" }, inv, context().ctx);
+
+    expect(env.status).toBe("error");
+    expect(env.error?.code).toBe("STEP_FAILED");
+    expect(env.data).toEqual({});
+    expect(env.lineage.sourceIds).toEqual({ monitorId: "m1" });
+    expect(env.summary).toMatch(/^wf failed: /);
+    expect(env.warnings).toContainEqual(expect.objectContaining({ code: "NO_RESULTS" }));
+    expect(env.warnings).toContainEqual(expect.objectContaining({ code: "LINEAGE_UNRESOLVED" }));
+    expect(JSON.stringify(env)).not.toContain("r1");
   });
 
   it("fails closed on an unresolved expression", async () => {
