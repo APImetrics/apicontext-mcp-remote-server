@@ -111,8 +111,8 @@ const all: Transform[] = [
   },
   {
     name: "hostnameSummary",
-    description: "Comprehensive hostname health summary with observations, coverage gaps, and next steps; never asserts overall health.",
-    requiredArgs: ["hostname", "window", "apiResults", "browserResults", "apiWindow", "browserWindow", "apiQuality", "browserQuality", "failures", "warnings", "slow"],
+    description: "Hostname health summary from execution records with coverage gaps and next steps; never asserts overall health.",
+    requiredArgs: ["hostname", "window", "failures", "warnings", "slow"],
     optionalArgs: ["passes"],
     apply: (a) => hostnameSummary({ ...a, findings: hostnameFindings(a) }),
   },

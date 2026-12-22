@@ -35,5 +35,5 @@ export function hostnameFindings(args: Record<string, unknown>, includePasses = 
     const m = items[0].meta!;
     return [{ resultId: id, category: m.result_category, monitorId: typeof m.call_id === "string" ? m.call_id : null, locationId: typeof m.location_id === "string" ? m.location_id : null, observedAt: m.start_time, httpStatus: typeof m.http_code === "number" && Number.isInteger(m.http_code) && m.http_code >= 100 && m.http_code <= 599 ? m.http_code : null }];
   });
-  return { hostname: target, window: { from: w.from, to: w.to }, findings, excluded, coverage: "incomplete", note: "Existing failures, warnings and slow results only. Passing checks and unmonitored endpoints are not assessed. No findings does not mean the app is healthy." };
+  return { hostname: target, window: { from: w.from, to: w.to }, coverage: "incomplete", note: "Existing failures, warnings and slow results only. Passing checks and unmonitored endpoints are not assessed. No findings does not mean the app is healthy.", excluded, findings };
 }

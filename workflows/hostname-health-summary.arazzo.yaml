@@ -12,7 +12,8 @@ workflows:
     summary: Host health findings summary with coverage
     description: >
       Read-only exact-host health summary based on bounded recent execution records.
-      Returns matched findings with timestamps, last execution time, and explicit coverage limitations.
+      Returns matched findings with timestamps and explicit coverage limitations.
+      Performance data is not queried.
       Reports positive observations separately from findings. No matching records leaves monitoring coverage unknown.
       Never launches checks, establishes overall health, or diagnoses cause. Always returns incomplete coverage.
       Suggests next verification steps when gaps exist. Requires select_project first.
@@ -131,30 +132,13 @@ workflows:
           items: $response.body#/results
 
     x-apicontext-transforms:
-      # Combine findings from all categories
-      findingsTransform:
-        name: hostnameFindings
-        args:
-          hostname: $inputs.hostname
-          failures: $steps.listFailures.outputs.items
-          warnings: $steps.listWarnings.outputs.items
-          slow: $steps.listSlow.outputs.items
-          window: $derived.window
-      # Generate comprehensive hostname summary with coverage analysis
+      # Summarize the records with coverage gaps
       summary:
         name: hostnameSummary
         args:
           hostname: $inputs.hostname
           window: $derived.window
-          apiResults: []
-          browserResults: []
           passes: $steps.listPasses.outputs.items
-          apiWindow: $derived.window
-          browserWindow: $derived.window
-          apiQuality:
-            flags: []
-          browserQuality:
-            flags: []
           failures: $steps.listFailures.outputs.items
           warnings: $steps.listWarnings.outputs.items
           slow: $steps.listSlow.outputs.items
