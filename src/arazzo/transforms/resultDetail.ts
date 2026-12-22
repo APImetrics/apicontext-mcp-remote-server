@@ -47,8 +47,8 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
   // Agent log lines are raw client output, so any mention of a sensitive word drops the line.
   const log = redactLines(
     lines(r.log_messages ?? r.log ?? m.log_messages)
-      .flatMap((l) => l.split(/\r?\n/))
-      .map((l) => redactSentLine(l.trim()))
+      .flatMap(splitEntry)
+      .map(redactSentLine)
       .filter((l) => l && !CERTIFICATE_LINE.test(l)),
     (l) => LOG_SENSITIVE.test(l),
   );
@@ -181,6 +181,14 @@ function scrub(line: string): string {
   return redactText(line.replace(USERINFO, "$1").replace(QUERY, "$1"));
 }
 
+/** An entry's lines. In an entry that starts with ">" every line is something the agent sent, unless marked otherwise. */
+function splitEntry(entry: string): string[] {
+  const [first, ...rest] = entry.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!first) return [];
+  if (!first.startsWith(">")) return [first, ...rest];
+  return [first, ...rest.map((l) => (/^[<>*]/.test(l) ? l : `> ${l}`))];
+}
+
 /** Headers the agent sends whose values say nothing secret. */
 const PLAIN_HEADER = /^(:method|:scheme|:authority|host|user-agent|accept|accept-encoding|content-type|content-length|connection)$/i;
 
@@ -192,8 +200,9 @@ function redactSentLine(line: string): string {
   const request = /^(>\s*[A-Z]+\s+)(\/[^\s?#]*)(?:[?#]\S*)?(.*)$/.exec(line);
   if (request) return `${request[1]}${redactPath(request[2])}${request[3]}`;
   const h2 = /^(.*\[HTTP\/[23]\] \[\d+\] \[)(:?[\w-]+): (.*)\]$/.exec(line);
-  const header = h2 ?? /^(>\s*)([\w-]+):\s*(.*)$/.exec(line);
-  if (!header) return line;
+  const header = h2 ?? /^(>\s*)([!#$%&'*+.^`|~\w-]+):\s*(.*)$/.exec(line);
+  // A sent line in no known shape (a folded header, say) keeps nothing.
+  if (!header) return /^>\s*\S/.test(line) ? `> ${REDACTED}` : line;
   const [, prefix, name, value] = header;
   if (PLAIN_HEADER.test(name)) return line;
   const shown = name === ":path" ? redactPath(value.replace(/[?#].*$/, "")) : REDACTED;

@@ -56,7 +56,7 @@ describe("monitoring plan secret boundary", () => {
 
     const result = await client.callTool({
       name: "brand_market_monitoring_setup",
-      arguments: { brand: "Example", markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr" }] }] },
+      arguments: { brand: "Example", markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr-new" }] }] },
     });
     expect(result.isError).not.toBe(true);
     expect(JSON.stringify(result)).toContain("update_http_fr_fr_home");
@@ -68,7 +68,7 @@ describe("monitoring plan secret boundary", () => {
 
 const manifest = manifestJson as unknown as Manifest;
 const planWorkflow = manifest.workflows.find((w) => w.workflowId === "brand_market_monitoring_setup")!;
-const DESIRED = { brand: "Example", markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr" }] }] };
+const DESIRED = { brand: "Example", markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr-new" }] }] };
 const ctx = (): ExecutionContext => ({ executionId: "x", projectId: "p1", now: () => new Date("2026-09-25T10:00:00Z"), logger: { log: () => {} } });
 
 /** One existing HTTP monitor with credentials; records what apply sends for it. */
@@ -184,6 +184,53 @@ describe("secrets in URL paths and text", () => {
     expect(JSON.stringify(d)).not.toMatch(/CANARY|abcDEF/);
     expect(d.log).toContain("> X-Custom: [redacted]");
     expect(d.log).toContain("> GET /webhook/redacted HTTP/1.1");
+  });
+
+  it("result_detail treats every later line of a sent entry as sent", () => {
+    const d = summarizeResultDetail({
+      result: {
+        log_messages: [
+          "> GET / HTTP/1.1\r\nHost: ex.com\r\nX-Custom: MULTI_CANARY\r\nX.Dotted: DOT_CANARY\r\n FOLDED_CANARY\r\n",
+          "< HTTP/1.1 200 OK\r\nServer: nginx",
+        ],
+      },
+    });
+    expect(JSON.stringify(d)).not.toMatch(/CANARY/);
+    expect(d.log).toEqual([
+      "> GET / HTTP/1.1",
+      "> Host: ex.com",
+      "> X-Custom: [redacted]",
+      "> X.Dotted: [redacted]",
+      "> [redacted]",
+      "< HTTP/1.1 200 OK",
+      "Server: nginx",
+    ]);
+  });
+
+  it("error detail treats strings under headers as header lines", () => {
+    for (const headers of [["X-Custom: LINE_CANARY", "BARE_CANARY"], "X-Custom: LINE_CANARY\r\nX-Other: OTHER_CANARY"]) {
+      const detail = sanitizeDetail({ request: { headers } })!;
+      expect(detail).toContain("X-Custom: [redacted]");
+      expect(detail).not.toContain("CANARY");
+    }
+  });
+
+  it("the plan does not write a redacted path back over a monitor URL", async () => {
+    const stored = `https://ex.com/webhook/${SECRET}`;
+    const journeys = [{ key: "home", label: "Home", url: publicUrl(stored)! }];
+    const desired = { ...DESIRED, markets: [{ ...DESIRED.markets[0], journeys }] };
+    for (const name of [EXISTING.meta.name, "another name"]) {
+      const monitor = { ...EXISTING, meta: { ...EXISTING.meta, name }, request: { ...EXISTING.request, url: stored } };
+      const invoker: OperationInvoker = {
+        invoke: async (req) =>
+          req.operationId === "list-monitors"
+            ? { status: 200, body: { data: [monitor], meta: { project_id: "p1", next_cursor: null, more: false } } }
+            : api.invoke(req),
+      };
+      const env = await executeWorkflow(planWorkflow, manifest.specVersion, desired, invoker, ctx());
+      const plan = env.data.configurationPlan as ConfigurationPlan;
+      expect(plan.actions.find((a) => a.actionId === "conflict_http_fr_fr_home")?.reason).toMatch(/full URL/);
+    }
   });
 
   it("run outcomes and failure groups scrub the result message", () => {

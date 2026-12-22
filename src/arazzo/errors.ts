@@ -60,9 +60,20 @@ function redact(value: unknown, depth: number, inHeaders = false): unknown {
         SENSITIVE_KEY.test(k) ||
         ((sensitivePair || inHeaders) && k === "value") ||
         (inHeaders && !isPair && typeof v !== "object");
-      out[k] = hidden ? "[redacted]" : redact(v, depth + 1, inHeaders || /^(headers|parameters)$/i.test(k));
+      const nested = inHeaders || /^(headers|parameters)$/i.test(k);
+      out[k] = hidden ? "[redacted]" : redact(/^headers$/i.test(k) ? headerLines(v) : v, depth + 1, nested);
     }
     return out;
   }
   return value;
+}
+
+/** Headers given as "Name: value" text keep their names only. Lists of pairs and maps are left to redact. */
+function headerLines(headers: unknown): unknown {
+  const line = (l: string) => {
+    const name = /^\s*(:?[!#$%&'*+.^`|~\w-]+)\s*:/.exec(l)?.[1];
+    return name ? `${name}: [redacted]` : l.trim() && "[redacted]";
+  };
+  if (typeof headers === "string") return headers.split(/\r?\n/).filter(Boolean).map(line).join("\n");
+  return Array.isArray(headers) ? headers.map((h) => (typeof h === "string" ? line(h) : h)) : headers;
 }

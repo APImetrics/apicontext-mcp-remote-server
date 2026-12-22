@@ -45,7 +45,7 @@ export const DEFAULTS = {
 const HIGH_VOLUME_PER_DAY = 50_000;
 /** What redacted output puts in place of a removed value; never part of a real target. */
 const URL_PLACEHOLDER = /\[redacted\]|%5Bredacted%5D/i;
-const SEND_FULL_URL = "Send the full URL as configured, including any user info, query and fragment.";
+const SEND_FULL_URL = "Send the full URL as configured, including its whole path and any user info, query and fragment.";
 
 const OPS = {
   http: { resourceType: "http_monitor", create: "create-call", update: "update-call", get: "get-call", del: "delete-call", param: "call_id", idPointer: "/id" },
@@ -229,6 +229,10 @@ class Planner {
       });
     }
     const fuller = pool.filter((m) => !sameUrl.includes(m) && leavesOutStoredDetail(m.url, url));
+    // Shown URLs also replace credential-looking path segments; that word must not be written as a path.
+    if (fuller.length && /\/redacted(\/|$)/.test(normalizeUrl(url)!)) {
+      return this.unresolved(base, "conflict", `The URL for "${name}" has a redacted path segment. ${SEND_FULL_URL}`, fuller.map((m) => m.id));
+    }
     if (fuller.length) {
       this.warnings.push({
         code: "FULLER_URL_EXISTS",
