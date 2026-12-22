@@ -216,6 +216,46 @@ describe("planMonitoringConfiguration", () => {
     expect(p.status).toBe("needs_review");
   });
 
+  // Inventory and find return URLs without user info, query and fragment. Sending one back must not overwrite the stored URL.
+  const HOME = "[fr_fr] Example — Home (HTTP)";
+
+  it.each([
+    ["a query", "https://ex.com/fr?api_key=k"],
+    ["user info", "https://u:pw@ex.com/fr"],
+    ["a fragment", "https://ex.com/fr#/checkout"],
+  ])("does not update a monitor whose stored URL has %s the requested URL leaves out", async (_, stored) => {
+    const monitors = [httpMonitor("m1", HOME, { meta: { tags: [] }, request: { url: stored } })];
+    const p = await plan({ monitors });
+    const c = byId(p, "conflict_http_fr_fr_home");
+    expect(c).toMatchObject({ operationId: null, requestBody: null, rollback: null, before: { candidates: ["m1"] } });
+    expect(c.reason).toMatch(/full URL/);
+    expect(c.reason).not.toContain(stored);
+    expect(p.status).toBe("blocked");
+  });
+
+  it("still plans an update when the full stored URL is sent", async () => {
+    const url = "https://ex.com/fr?api_key=k";
+    const desired = { ...DESIRED, markets: [{ ...DESIRED.markets[0], journeys: [{ key: "home", label: "Home", url }] }] };
+    const monitors = [httpMonitor("m1", HOME, { meta: { tags: [] }, request: { url } })];
+    const p = await plan({ desired: { ...desired, consistency: { enabled: false } }, monitors });
+    expect((byId(p, "update_http_fr_fr_home").requestBody as any).request.url).toBe(url);
+  });
+
+  it("does not take a redaction placeholder as a URL", async () => {
+    for (const url of ["https://ex.com/fr?[redacted]", "https://[redacted]@ex.com/fr"]) {
+      const desired = { ...DESIRED, consistency: { enabled: false }, markets: [{ ...DESIRED.markets[0], journeys: [{ key: "home", label: "Home", url }] }] };
+      const p = await plan({ desired });
+      expect(byId(p, "conflict_http_fr_fr_home").reason).toMatch(/full URL/);
+    }
+  });
+
+  it("warns when a monitor under another name holds more of the requested URL", async () => {
+    const p = await plan({ monitors: [httpMonitor("m9", "legacy check", { request: { url: "https://ex.com/fr?api_key=k" } })] });
+    expect(byId(p, "create_http_fr_fr_home").disposition).toBe("create");
+    expect(p.warnings).toContainEqual(expect.objectContaining({ code: "FULLER_URL_EXISTS", logicalKey: "fr_fr_home", candidates: ["m9"] }));
+    expect(p.status).toBe("needs_review");
+  });
+
   it("blocks when a region is not served by the project's agents", async () => {
     const desired = {
       ...DESIRED,

@@ -9,6 +9,7 @@
  */
 import { TransformInputError } from "../errors";
 import { locationsForRegion, normalizeAgents, type AgentInventory } from "../agents";
+import { publicUrl } from "../inventoryExposure";
 import { canonicalJson, sha256Hex } from "./canonical";
 import {
   normalizeMonitors,
@@ -42,6 +43,9 @@ export const DEFAULTS = {
   consistency: { enabled: false, frequencySeconds: 3600, locationIds: [] as string[], workflowMarketKeys: [] as string[] },
 };
 const HIGH_VOLUME_PER_DAY = 50_000;
+/** What redacted output puts in place of a removed value; never part of a real target. */
+const URL_PLACEHOLDER = /\[redacted\]|%5Bredacted%5D/i;
+const SEND_FULL_URL = "Send the full URL as configured, including any user info, query and fragment.";
 
 const OPS = {
   http: { resourceType: "http_monitor", create: "create-call", update: "update-call", get: "get-call", del: "delete-call", param: "call_id", idPointer: "/id" },
@@ -194,6 +198,9 @@ class Planner {
     if (existing?.projectId && existing.projectId !== this.projectId) {
       return this.unresolved(base, "conflict", `"${name}" belongs to project ${existing.projectId}`, [existing.id]);
     }
+    if (URL_PLACEHOLDER.test(url)) {
+      return this.unresolved(base, "conflict", `The URL for "${name}" contains a redaction placeholder. ${SEND_FULL_URL}`);
+    }
     const diffs = existing ? monitorDiffs(kind, existing, url) : undefined;
     if (existing && diffs!.length === 0) {
       return this.resolved(base, "reuse", { existing, reason: `Existing ${label} monitor ${existing.id} already matches.` });
@@ -202,6 +209,9 @@ class Planner {
       return this.unresolved(base, "conflict", `${sameUrl.length} existing ${label} monitors target ${url}`, sameUrl.map((m) => m.id));
     }
     if (existing) {
+      if (leavesOutStoredDetail(existing.url, url)) {
+        return this.unresolved(base, "conflict", `Updating "${name}" would remove part of its stored URL. ${SEND_FULL_URL}`, [existing.id]);
+      }
       return this.resolved(base, "update", {
         existing,
         body: kind === "http" ? httpUpdateBody(existing, name, url) : browserUpdateBody(existing, name, url),
@@ -216,6 +226,15 @@ class Planner {
         logicalKey,
         message: `Existing ${label} monitor ${sameUrl[0].id} ("${sameUrl[0].name}") already targets ${url}; a new monitor will be created.`,
         candidates: [sameUrl[0].id],
+      });
+    }
+    const fuller = pool.filter((m) => !sameUrl.includes(m) && leavesOutStoredDetail(m.url, url));
+    if (fuller.length) {
+      this.warnings.push({
+        code: "FULLER_URL_EXISTS",
+        logicalKey,
+        message: `An existing ${label} monitor targets ${url} with more URL detail than was sent; a new monitor will be created without it. ${SEND_FULL_URL}`,
+        candidates: fuller.map((m) => m.id),
       });
     }
     return this.resolved(base, "create", {
@@ -596,6 +615,26 @@ function monitorDiffs(kind: "http" | "browser", m: ExistingMonitor, url: string)
     if (!h || h.value !== AGENT_HEADER.value) diffs.push(`header ${AGENT_HEADER.key}`);
   }
   return diffs;
+}
+
+/**
+ * Whether `url` is the form of `stored` that clients are shown (no user info, query or fragment) while `stored` holds
+ * more. Writing `url` over `stored` would lose that part.
+ */
+function leavesOutStoredDetail(stored: string | undefined, url: string): boolean {
+  const shown = normalizeUrl(publicUrl(stored));
+  return shown !== undefined && shown === wholeUrl(url) && wholeUrl(stored!) !== shown;
+}
+
+/** normalizeUrl, keeping the user info and fragment that it ignores. */
+function wholeUrl(url: string): string | undefined {
+  try {
+    const u = new URL(url.trim());
+    const userInfo = u.username || u.password ? `${u.username}:${u.password}@` : "";
+    return `${userInfo}${normalizeUrl(url)}${u.hash}`;
+  } catch {
+    return normalizeUrl(url);
+  }
 }
 
 function httpUpdateBody(m: ExistingMonitor, name: string, url: string) {
