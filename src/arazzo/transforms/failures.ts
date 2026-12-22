@@ -1,3 +1,4 @@
+import { redactText } from "../redaction";
 import { TransformInputError } from "./errors";
 import { publicUrl } from "./inventoryExposure";
 
@@ -91,7 +92,10 @@ export function summarizeFailures(args: Record<string, unknown>) {
       const code = String(m.http_code);
       entry.httpCodes[code] = (entry.httpCodes[code] ?? 0) + 1;
     }
-    if (m.result) entry._results.set(m.result, (entry._results.get(m.result) ?? 0) + 1);
+    if (m.result) {
+      const message = redactText(String(m.result));
+      entry._results.set(message, (entry._results.get(message) ?? 0) + 1);
+    }
     if (item.id && entry.sampleResultIds.length < 3 && kind === "fail") entry.sampleResultIds.push(item.id);
   };
 

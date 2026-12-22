@@ -1,0 +1,202 @@
+import { describe, expect, it } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { registerWorkflowTools } from "../src/mcp/workflowTools";
+import { applyPlan } from "../src/apply/executor";
+import { sanitizeDetail } from "../src/arazzo/errors";
+import { executeWorkflow } from "../src/arazzo/executor";
+import { redactText } from "../src/arazzo/redaction";
+import { summarizeFailures } from "../src/arazzo/transforms/failures";
+import { publicUrl } from "../src/arazzo/transforms/inventoryExposure";
+import type { ConfigurationPlan } from "../src/arazzo/transforms/planner/types";
+import { summarizeResultDetail } from "../src/arazzo/transforms/resultDetail";
+import { summarizeRunOutcome } from "../src/arazzo/transforms/runOutcome";
+import type { ExecutionContext, Manifest, OperationInvoker } from "../src/arazzo/types";
+import manifestJson from "../src/generated/manifest.json";
+
+/** An existing monitor that differs from the desired state, so the plan holds `before`, update and restore bodies. */
+const EXISTING = {
+  id: "old",
+  meta: { monitor_type: "api", name: "[fr_fr] Example — Home (HTTP)", tags: ["standard_headers"], project_id: "p1", last_update: "2026-09-01" },
+  request: {
+    method: "GET",
+    url: "https://u:USER_CANARY@ex.com/fr?api_key=QUERY_CANARY",
+    headers: [{ key: "Authorization", value: "Bearer HEADER_CANARY" }, { key: "X-Custom", value: "CUSTOM_CANARY" }],
+  },
+};
+
+const api: OperationInvoker = {
+  invoke: async (req) => {
+    const meta = { project_id: "p1", next_cursor: null, more: false };
+    switch (req.operationId) {
+      case "list-monitors":
+        return { status: 200, body: { data: [EXISTING], meta } };
+      case "list-workflows":
+        return { status: 200, body: { results: [], meta } };
+      case "list-schedules":
+        return { status: 200, body: { data: [], meta } };
+      default:
+        return {
+          status: 200,
+          body: { agents: { a: { agent: { country: "FR" }, agent_type: "api" }, w: { agent: { country: "FR" }, agent_type: "www" } }, regions: [] },
+        };
+    }
+  },
+};
+
+describe("monitoring plan secret boundary", () => {
+  it("does not return an existing monitor's header values or URL credentials", async () => {
+    const server = new McpServer({ name: "test", version: "0.0.0" });
+    registerWorkflowTools(server, { getProjectId: () => "p1" }, api);
+    const [clientT, serverT] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverT);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientT);
+
+    const result = await client.callTool({
+      name: "brand_market_monitoring_setup",
+      arguments: { brand: "Example", markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr" }] }] },
+    });
+    expect(result.isError).not.toBe(true);
+    expect(JSON.stringify(result)).toContain("update_http_fr_fr_home");
+    expect([...new Set(JSON.stringify(result).match(/[A-Z]+_CANARY/g))]).toEqual([]);
+  });
+});
+
+// ── Apply and rollback keep what the plan no longer shows ──────────────────
+
+const manifest = manifestJson as unknown as Manifest;
+const planWorkflow = manifest.workflows.find((w) => w.workflowId === "brand_market_monitoring_setup")!;
+const DESIRED = { brand: "Example", markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr" }] }] };
+const ctx = (): ExecutionContext => ({ executionId: "x", projectId: "p1", now: () => new Date("2026-09-25T10:00:00Z"), logger: { log: () => {} } });
+
+/** One existing HTTP monitor with credentials; records what apply sends for it. */
+function statefulApi(failSchedules = false) {
+  const monitor: any = structuredClone(EXISTING);
+  monitor.request.url = "https://ex.com/fr?api_key=QUERY_CANARY";
+  const writes: any[] = [];
+  let n = 0;
+  const invoker: OperationInvoker = {
+    invoke: async (req) => {
+      if (req.operationId === "list-monitors") {
+        return { status: 200, body: { data: [structuredClone(monitor)], meta: { project_id: "p1", next_cursor: null, more: false } } };
+      }
+      if (req.operationId.startsWith("list-")) return api.invoke(req);
+      if (req.operationId === "update-call") {
+        writes.push(structuredClone(req.body));
+        return { status: 200, body: { id: "old" } };
+      }
+      // The read-back still shows the stored URL, so verification reports a mismatch.
+      if (req.operationId === "get-call") return { status: 200, body: structuredClone(monitor) };
+      if (failSchedules && req.operationId === "create-schedule") return { status: 500, body: { request: { headers: [{ key: "X-Custom", value: "CUSTOM_CANARY" }] } } };
+      const id = `n${++n}`;
+      return { status: 200, body: req.method === "GET" ? {} : { id, meta: { id } } };
+    },
+  };
+  return { monitor, writes, invoker };
+}
+
+async function reviewedHash(invoker: OperationInvoker) {
+  const env = await executeWorkflow(planWorkflow, manifest.specVersion, DESIRED, invoker, ctx());
+  return (env.data.configurationPlan as ConfigurationPlan).planHash;
+}
+
+const run = (planHash: string, invoker: OperationInvoker) =>
+  applyPlan(DESIRED, { planHash, mode: "apply", rollbackOnFailure: true, applyUpdates: true }, invoker, ctx(), { planWorkflow, specVersion: manifest.specVersion });
+
+describe("apply with a redacted plan", () => {
+  it("sends the current header values on update, and returns none of them", async () => {
+    const f = statefulApi();
+    const env = await run(await reviewedHash(f.invoker), f.invoker);
+    expect(f.writes[0].request.headers).toEqual([...EXISTING.request.headers, { key: "X-APIContext-Agent", value: "true" }]);
+    expect(env.error?.code).toBe("VERIFICATION_FAILED");
+    expect(JSON.stringify(env)).not.toMatch(/CANARY/);
+  });
+
+  it("restores the original headers and URL when a later step fails", async () => {
+    const f = statefulApi(true);
+    const env = await run(await reviewedHash(f.invoker), f.invoker);
+    expect((env.data as any).compensation.complete).toBe(true);
+    expect(f.writes.at(-1).request).toMatchObject({ url: "https://ex.com/fr?api_key=QUERY_CANARY", headers: EXISTING.request.headers });
+    expect(JSON.stringify(env)).not.toMatch(/CANARY/);
+  });
+
+  it.each([
+    ["its last_update moved", (m: any) => { m.request.headers[0].value = "Bearer ROTATED"; m.meta.last_update = "2026-09-02"; }],
+    ["a header was added", (m: any) => { m.request.headers.push({ key: "X-New", value: "1" }); }],
+    ["its tags changed", (m: any) => { m.meta.tags.push("mine"); }],
+  ])("refuses without writing when the monitor changed after review: %s", async (_, change) => {
+    const f = statefulApi();
+    const hash = await reviewedHash(f.invoker);
+    change(f.monitor);
+    const env = await run(hash, f.invoker);
+    expect(env.error?.code).toBe("PLAN_HASH_MISMATCH");
+    expect(f.writes).toEqual([]);
+  });
+
+  it("never writes a stale header value, even if nothing marks the change", async () => {
+    const f = statefulApi();
+    const hash = await reviewedHash(f.invoker);
+    f.monitor.request.headers[0].value = "Bearer ROTATED";
+    await run(hash, f.invoker);
+    expect(f.writes[0].request.headers[0]).toEqual({ key: "Authorization", value: "Bearer ROTATED" });
+  });
+});
+
+// ── URL paths and free text ────────────────────────────────────────────────
+
+describe("secrets in URL paths and text", () => {
+  const SECRET = "abcDEF123456ghiJKL789012";
+
+  it.each([
+    `https://hooks.slack.com/services/T000/B000/${SECRET}`,
+    "https://hooks.zapier.com/hooks/catch/123/shortkey",
+    "https://discord.com/api/webhooks/123456/AbCdEfGhIj",
+    "https://api.telegram.org/bot123456:AAHshortsecret/getMe",
+    `https://ex.com/download/${SECRET}/file`,
+  ])("redacts the credential in %s", (url) => {
+    for (const out of [publicUrl(url)!, redactText(`failed for ${url} today`)]) {
+      expect(out).toContain("redacted");
+      expect(out).not.toMatch(/abcDEF|shortkey|AbCdEf|AAHshort/);
+    }
+  });
+
+  it("leaves ordinary paths alone", () => {
+    for (const url of ["https://ex.com/api/v2/users/1234", "https://ex.com/fr/product-listing-2026-summer", "https://ex.com/r/3f2b8c1e-9d4a-4e7b-8a21-5c6d7e8f9a0b"]) {
+      expect(publicUrl(url)).toBe(url);
+    }
+  });
+
+  it("result_detail hides the agent's own header values and secrets in messages", () => {
+    const d = summarizeResultDetail({
+      result: {
+        meta: { result: "failed https://ex.com/a?key=TEXT_CANARY", url: `https://ex.com/webhook/${SECRET}` },
+        messages: [`GET https://ex.com/webhook/${SECRET}`],
+        log_messages: [
+          `> GET /webhook/${SECRET}?k=Q_CANARY HTTP/1.1\r\nHost: ex.com`,
+          "> X-Custom: LOG_CANARY",
+          "[HTTP/2] [1] [x-custom: H2_CANARY]",
+          `[HTTP/2] [1] [:path: /webhook/${SECRET}]`,
+        ],
+      },
+    });
+    expect(JSON.stringify(d)).not.toMatch(/CANARY|abcDEF/);
+    expect(d.log).toContain("> X-Custom: [redacted]");
+    expect(d.log).toContain("> GET /webhook/redacted HTTP/1.1");
+  });
+
+  it("run outcomes and failure groups scrub the result message", () => {
+    const result = "failed https://ex.com/a?key=TEXT_CANARY";
+    expect(summarizeRunOutcome({ resultId: "r", meta: { result } }).result).not.toContain("CANARY");
+    expect(summarizeFailures({ failures: [{ id: "f", meta: { call_id: "c", result } }], warnings: [] }).monitors[0].topResult).not.toContain("CANARY");
+  });
+
+  it("error detail keeps header names and drops their values", () => {
+    for (const headers of [[{ key: "X-Custom", value: "PAIR_CANARY" }], { "X-Custom": "MAP_CANARY" }]) {
+      const detail = sanitizeDetail({ request: { headers } })!;
+      expect(detail).toContain("X-Custom");
+      expect(detail).not.toContain("CANARY");
+    }
+  });
+});

@@ -593,7 +593,12 @@ async function fingerprint(
   agents: AgentInventory,
 ): Promise<string> {
   const lines = [
-    ...monitors.map((m) => `monitor:${m.id}:${m.lastUpdate ?? ""}`),
+    // Content as well as last_update, so a change is caught even if the timestamp is missing. Header values and URL
+    // credentials are left out: the hash is returned to the client and must not be a way to test guesses at them.
+    ...monitors.map(
+      (m) =>
+        `monitor:${m.id}:${m.lastUpdate ?? ""}:${canonicalJson([m.name, publicUrl(m.url), m.method, [...m.tags].sort(), m.headers.map((h) => h.key).sort()])}`,
+    ),
     ...workflows.map((w) => `workflow:${w.id}:${w.lastUpdate ?? ""}`),
     ...schedules.map((s) => `schedule:${s.id}:${s.lastUpdate ?? ""}`),
     ...[...agents.locations.values()].map((a) => `agent:${a.id}:${a.type}:${a.country ?? ""}`),

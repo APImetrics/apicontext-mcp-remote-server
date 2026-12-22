@@ -21,7 +21,9 @@ workflows:
       regional HTTP/browser/workflow schedules, an optional fixed-location
       consistency schedule, read-back verification and rollback metadata.
       Existing resources are reused when they match exactly; unique drift is
-      proposed as an update; ambiguity is reported as a conflict. Nothing is
+      proposed as an update; ambiguity is reported as a conflict. Header values
+      and URL credentials of existing monitors are not shown; apply reads and
+      keeps them on the server. Nothing is
       created, updated or deleted; pass the returned planHash to
       apply_monitoring_plan to execute it. Requires select_project first.
     inputs:

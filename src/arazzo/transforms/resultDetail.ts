@@ -1,3 +1,4 @@
+import { REDACTED, redactPath, redactText } from "../redaction";
 import { TransformInputError } from "./errors";
 
 const MAX_MESSAGES = 20;
@@ -45,7 +46,10 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
   const fatalMessages = boundedLines(r.fatal_messages ?? m.fatal_messages, MAX_FATAL_MESSAGES, sensitiveKey);
   // Agent log lines are raw client output, so any mention of a sensitive word drops the line.
   const log = redactLines(
-    lines(r.log_messages ?? r.log ?? m.log_messages).filter((l) => !CERTIFICATE_LINE.test(l)),
+    lines(r.log_messages ?? r.log ?? m.log_messages)
+      .flatMap((l) => l.split(/\r?\n/))
+      .map((l) => redactSentLine(l.trim()))
+      .filter((l) => l && !CERTIFICATE_LINE.test(l)),
     (l) => LOG_SENSITIVE.test(l),
   );
 
@@ -57,7 +61,7 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
     resultId: typeof r.id === "string" ? r.id : null,
     passed: category !== null ? category === "PASS" || category === "SLOW" : null,
     category,
-    result: str(m.result),
+    result: m.result && typeof m.result === "string" ? scrub(m.result) : null,
     callId: str(m.call_id),
     callName: str(m.call_name),
     url: url ? scrub(url) : null,
@@ -174,7 +178,26 @@ function redactLines(input: string[], drop: (line: string) => boolean): string[]
 }
 
 function scrub(line: string): string {
-  return line.replace(USERINFO, "$1").replace(QUERY, "$1");
+  return redactText(line.replace(USERINFO, "$1").replace(QUERY, "$1"));
+}
+
+/** Headers the agent sends whose values say nothing secret. */
+const PLAIN_HEADER = /^(:method|:scheme|:authority|host|user-agent|accept|accept-encoding|content-type|content-length|connection)$/i;
+
+/**
+ * A log line for something the agent sent. A monitor's own headers can be named anything, so only plain headers keep
+ * their value; the request line and HTTP/2 :path keep the path, with credential-looking segments replaced.
+ */
+function redactSentLine(line: string): string {
+  const request = /^(>\s*[A-Z]+\s+)(\/[^\s?#]*)(?:[?#]\S*)?(.*)$/.exec(line);
+  if (request) return `${request[1]}${redactPath(request[2])}${request[3]}`;
+  const h2 = /^(.*\[HTTP\/[23]\] \[\d+\] \[)(:?[\w-]+): (.*)\]$/.exec(line);
+  const header = h2 ?? /^(>\s*)([\w-]+):\s*(.*)$/.exec(line);
+  if (!header) return line;
+  const [, prefix, name, value] = header;
+  if (PLAIN_HEADER.test(name)) return line;
+  const shown = name === ":path" ? redactPath(value.replace(/[?#].*$/, "")) : REDACTED;
+  return `${prefix}${name}: ${shown}${h2 ? "]" : ""}`;
 }
 
 function boundedLines(v: unknown, max: number, drop: (line: string) => boolean): string[] {

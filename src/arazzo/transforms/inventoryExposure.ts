@@ -1,12 +1,17 @@
+import { redactPath } from "../redaction";
 import { TransformInputError } from "./errors";
 
-/** An http(s) URL with userinfo, query and fragment removed; anything else is dropped. Query strings often carry keys. */
+/**
+ * An http(s) URL with userinfo, query and fragment removed and credential-looking path segments replaced; anything else
+ * is dropped. Query strings often carry keys, and webhook URLs carry them in the path.
+ */
 export function publicUrl(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
   try {
     const parsed = new URL(raw);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
     parsed.username = ""; parsed.password = ""; parsed.search = ""; parsed.hash = "";
+    parsed.pathname = redactPath(parsed.pathname, parsed.hostname);
     return parsed.toString();
   } catch {
     return undefined;

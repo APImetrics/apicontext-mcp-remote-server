@@ -34,6 +34,8 @@ export async function executeWorkflow(
   rawInputs: Record<string, unknown>,
   invoker: OperationInvoker,
   ctx: ExecutionContext,
+  /** `unpublished` keeps transform results whole. Only for server-side consumers (apply): never return them to a client. */
+  options: { unpublished?: boolean } = {},
 ): Promise<WorkflowEnvelope> {
   const { limits } = wf;
   const startedAt = Date.now();
@@ -230,7 +232,9 @@ export async function executeWorkflow(
     for (const [key, ref] of Object.entries(wf.transforms)) {
       const args = resolveStrict(ref.args, scope, { field: `x-apicontext-transforms.${key}` }, optional) as Record<string, unknown>;
       try {
-        data[key] = await TRANSFORMS.get(ref.name)!.apply(args);
+        const transform = TRANSFORMS.get(ref.name)!;
+        const result = await transform.apply(args);
+        data[key] = transform.publish && !options.unpublished ? transform.publish(result) : result;
       } catch (e) {
         const message = e instanceof TransformInputError ? e.message : `transform "${ref.name}" failed`;
         throw new WorkflowError("TRANSFORM_FAILED", message);

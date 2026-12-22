@@ -1,3 +1,4 @@
+import { redactText } from "./redaction";
 import type { ErrorCode } from "./types";
 
 /** An execution failure that is safe to surface through MCP once sanitized. */
@@ -42,29 +43,26 @@ export function sanitizeDetail(body: unknown): string | undefined {
   return text.length > MAX_DETAIL_CHARS ? `${text.slice(0, MAX_DETAIL_CHARS)}…` : text;
 }
 
-function redact(value: unknown, depth: number): unknown {
+function redact(value: unknown, depth: number, inHeaders = false): unknown {
   if (depth > 6) return "[…]";
   if (typeof value === "string") return redactText(value);
-  if (Array.isArray(value)) return value.slice(0, 5).map((v) => redact(v, depth + 1));
+  if (Array.isArray(value)) return value.slice(0, 5).map((v) => redact(v, depth + 1, inHeaders));
   if (value && typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    // Header lists arrive as { key|name: "Authorization", value: "..." } pairs.
+    // Header lists arrive as { key|name: "Authorization", value: "..." } pairs. Any header or parameter value can be a
+    // credential, whatever its name, so inside those lists and maps only the names are kept.
     const label = [obj.key, obj.name, obj.header].find((x) => typeof x === "string") as string | undefined;
     const sensitivePair = label !== undefined && SENSITIVE_KEY.test(label);
+    const isPair = label !== undefined && "value" in obj;
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj)) {
-      out[k] = SENSITIVE_KEY.test(k) || (sensitivePair && k === "value") ? "[redacted]" : redact(v, depth + 1);
+      const hidden =
+        SENSITIVE_KEY.test(k) ||
+        ((sensitivePair || inHeaders) && k === "value") ||
+        (inHeaders && !isPair && typeof v !== "object");
+      out[k] = hidden ? "[redacted]" : redact(v, depth + 1, inHeaders || /^(headers|parameters)$/i.test(k));
     }
     return out;
   }
   return value;
-}
-
-/** Credentials that appear inside free text: auth schemes, URL userinfo and query strings, key=value pairs. */
-function redactText(text: string): string {
-  return text
-    .replace(/\b(Bearer|Basic|Token)\s+[^\s"',;]+/gi, "$1 [redacted]")
-    .replace(/(https?:\/\/)[^\s/@"']+@/gi, "$1[redacted]@")
-    .replace(/(https?:\/\/[^\s?#"']*)[?#][^\s"']*/gi, "$1?[redacted]")
-    .replace(/((?:token|secret|password|api[-_]?key|signature|sig)\s*[=:]\s*)[^\s&"',;]+/gi, "$1[redacted]");
 }
