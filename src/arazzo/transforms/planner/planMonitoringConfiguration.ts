@@ -205,6 +205,11 @@ class Planner {
     if (existing && diffs!.length === 0) {
       return this.resolved(base, "reuse", { existing, reason: `Existing ${label} monitor ${existing.id} already matches.` });
     }
+    // Shown URLs replace credential-looking path segments; that word must never be written as a path, in a path
+    // segment or as one (a query string does not hide it, so the pathname is checked).
+    if (/\/redacted(\/|$)/i.test(new URL(url).pathname)) {
+      return this.unresolved(base, "conflict", `The URL for "${name}" has a redacted path segment. ${SEND_FULL_URL}`, existing ? [existing.id] : undefined);
+    }
     if (sameUrl.length > 1) {
       return this.unresolved(base, "conflict", `${sameUrl.length} existing ${label} monitors target ${url}`, sameUrl.map((m) => m.id));
     }
@@ -229,10 +234,6 @@ class Planner {
       });
     }
     const fuller = pool.filter((m) => !sameUrl.includes(m) && leavesOutStoredDetail(m.url, url));
-    // Shown URLs also replace credential-looking path segments; that word must not be written as a path.
-    if (fuller.length && /\/redacted(\/|$)/.test(normalizeUrl(url)!)) {
-      return this.unresolved(base, "conflict", `The URL for "${name}" has a redacted path segment. ${SEND_FULL_URL}`, fuller.map((m) => m.id));
-    }
     if (fuller.length) {
       this.warnings.push({
         code: "FULLER_URL_EXISTS",

@@ -45,23 +45,38 @@ export function sanitizeDetail(body: unknown): string | undefined {
 
 function redact(value: unknown, depth: number, inHeaders = false): unknown {
   if (depth > 6) return "[…]";
-  if (typeof value === "string") return redactText(value);
+  // Inside headers and parameters every value can be a credential, whatever its name, so string leaves keep only a
+  // header name and the other scalars are dropped.
+  if (typeof value === "string") return inHeaders ? headerLine(value) : redactText(value);
+  if (inHeaders && (typeof value === "number" || typeof value === "boolean")) return "[redacted]";
   if (Array.isArray(value)) return value.slice(0, 5).map((v) => redact(v, depth + 1, inHeaders));
   if (value && typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    // Header lists arrive as { key|name: "Authorization", value: "..." } pairs. Any header or parameter value can be a
-    // credential, whatever its name, so inside those lists and maps only the names are kept.
+    // Header lists arrive as { key|name: "Authorization", value: "..." } pairs; only a pair's name field is kept.
     const label = [obj.key, obj.name, obj.header].find((x) => typeof x === "string") as string | undefined;
     const sensitivePair = label !== undefined && SENSITIVE_KEY.test(label);
     const isPair = label !== undefined && "value" in obj;
+    // A ValidationError item locates the bad field in `loc`; the offending `input` and `ctx` can carry credentials.
+    const errorItem = Array.isArray(obj.loc);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj)) {
+      const nameField = inHeaders && isPair && (k === "key" || k === "name" || k === "header");
       const hidden =
         SENSITIVE_KEY.test(k) ||
         ((sensitivePair || inHeaders) && k === "value") ||
-        (inHeaders && !isPair && typeof v !== "object");
+        (inHeaders && !nameField && typeof v !== "object") ||
+        (errorItem && (k === "input" || k === "ctx"));
       const nested = inHeaders || /^(headers|parameters)$/i.test(k);
-      out[k] = hidden ? "[redacted]" : redact(/^headers$/i.test(k) ? headerLines(v) : v, depth + 1, nested);
+      const headerBlock = /^headers$/i.test(k);
+      // A header string is sanitized by headerLines alone; recursing would collapse it to its first line.
+      out[k] =
+        hidden
+          ? "[redacted]"
+          : headerBlock && typeof v === "string"
+            ? headerLines(v)
+            : nameField && typeof v === "string"
+              ? redactText(v)
+              : redact(headerBlock ? headerLines(v) : v, depth + 1, nested);
     }
     return out;
   }
@@ -70,10 +85,12 @@ function redact(value: unknown, depth: number, inHeaders = false): unknown {
 
 /** Headers given as "Name: value" text keep their names only. Lists of pairs and maps are left to redact. */
 function headerLines(headers: unknown): unknown {
-  const line = (l: string) => {
-    const name = /^\s*(:?[!#$%&'*+.^`|~\w-]+)\s*:/.exec(l)?.[1];
-    return name ? `${name}: [redacted]` : l.trim() && "[redacted]";
-  };
-  if (typeof headers === "string") return headers.split(/\r?\n/).filter(Boolean).map(line).join("\n");
-  return Array.isArray(headers) ? headers.map((h) => (typeof h === "string" ? line(h) : h)) : headers;
+  if (typeof headers === "string") return headers.split(/\r?\n/).filter(Boolean).map(headerLine).join("\n");
+  return Array.isArray(headers) ? headers.map((h) => (typeof h === "string" ? headerLine(h) : h)) : headers;
+}
+
+/** A header line keeps its name only: "Name: x" becomes "Name: [redacted]", a bare string "[redacted]". */
+function headerLine(l: string): string {
+  const name = /^\s*(:?[!#$%&'*+.^`|~\w-]+)\s*:/.exec(l)?.[1];
+  return name ? `${name}: [redacted]` : l.trim() && "[redacted]";
 }

@@ -8,6 +8,7 @@ import { sanitizeDetail } from "../src/arazzo/errors";
 import { executeWorkflow } from "../src/arazzo/executor";
 import { redactText } from "../src/arazzo/redaction";
 import { summarizeFailures } from "../src/arazzo/transforms/failures";
+import { findResources } from "../src/arazzo/transforms/findResources";
 import { publicUrl } from "../src/arazzo/transforms/inventoryExposure";
 import type { ConfigurationPlan } from "../src/arazzo/transforms/planner/types";
 import { summarizeResultDetail } from "../src/arazzo/transforms/resultDetail";
@@ -203,7 +204,7 @@ describe("secrets in URL paths and text", () => {
       "> X.Dotted: [redacted]",
       "> [redacted]",
       "< HTTP/1.1 200 OK",
-      "Server: nginx",
+      "< Server: [redacted]",
     ]);
   });
 
@@ -213,6 +214,9 @@ describe("secrets in URL paths and text", () => {
       expect(detail).toContain("X-Custom: [redacted]");
       expect(detail).not.toContain("CANARY");
     }
+    const multi = sanitizeDetail({ request: { headers: "X-Custom: LINE_CANARY\r\nX-Other: OTHER_CANARY" } })!;
+    expect(multi).toContain("X-Other: [redacted]");
+    expect(multi).not.toContain("CANARY");
   });
 
   it("the plan does not write a redacted path back over a monitor URL", async () => {
@@ -244,6 +248,99 @@ describe("secrets in URL paths and text", () => {
       const detail = sanitizeDetail({ request: { headers } })!;
       expect(detail).toContain("X-Custom");
       expect(detail).not.toContain("CANARY");
+    }
+  });
+
+  it("error detail hides scalars under headers and parameters at any depth", () => {
+    for (const body of [{ headers: { "X-Custom": ["VALCANARY"] } }, { headers: [["X-Custom", "VALCANARY"]] }, { parameters: ["VALCANARY"] }]) {
+      expect(sanitizeDetail(body)!).not.toContain("VALCANARY");
+    }
+    const pair = sanitizeDetail({ headers: [{ key: "X-Custom", value: "a", extra: "VALCANARY" }] })!;
+    expect(pair).toContain("X-Custom");
+    expect(pair).not.toContain("VALCANARY");
+  });
+
+  it("error detail hides validation error input and ctx", () => {
+    const detail = sanitizeDetail({ detail: [{ loc: ["body", "request", "headers", 0, "value"], msg: "bad", input: "VALCANARY", ctx: { v: "CTXCANARY" } }] })!;
+    expect(detail).toContain("bad");
+    expect(detail).not.toMatch(/CANARY/);
+  });
+
+  it("result_detail redacts relative request paths in messages", () => {
+    const d = summarizeResultDetail({
+      result: {
+        meta: { url: `https://ex.com/webhook/${SECRET}` },
+        messages: [`Calling GET /webhook/${SECRET}`],
+        fatal_messages: [`Calling GET /webhook/${SECRET}`],
+      },
+    });
+    expect(d.messages).toEqual(["Calling GET /webhook/redacted"]);
+    expect(d.fatalMessages).toEqual(["Calling GET /webhook/redacted"]);
+  });
+
+  it("result_detail hides response header values and bodies in received entries", () => {
+    const log = (entry: string) => summarizeResultDetail({ result: { log_messages: [entry] } }).log;
+    expect(log("< HTTP/1.1 200 OK\r\nSet-Cookie: a=b\r\nX-Session-Id: SESSIONVAL\r\n\r\n{\"user\":\"bob\"}")).toEqual([]);
+    expect(log("Server certificate:\n subject: CN=ex.com\n-----BEGIN CERTIFICATE-----\nMIIBabc=\n-----END CERTIFICATE-----")).toEqual([]);
+    expect(JSON.stringify(log("< HTTP/1.1 200 OK\r\nX-Session-Id: SESSIONVAL\r\n\r\nBODYVAL"))).not.toMatch(/SESSIONVAL|BODYVAL/);
+  });
+
+  it("result_detail hides values in every sent header shape", () => {
+    for (const entry of ["[HTTP/2] [1] [x.dotted: A_CANARY]", "h2h3 [x-custom: B_CANARY]", "GET / HTTP/1.1\r\nHost: ex.com\r\nX-Custom: C_CANARY", "* h2h3 [x-custom: D_CANARY]", "* h2 [x-custom: E_CANARY]"]) {
+      expect(JSON.stringify(summarizeResultDetail({ result: { log_messages: [entry] } }).log)).not.toContain("CANARY");
+    }
+  });
+
+  it("result_detail applies the hooks host rule to paths in the log", () => {
+    const d = summarizeResultDetail({
+      result: {
+        meta: {
+          url: "https://hooks.ex.com/services/deploy/shortkey",
+          log_messages: ["> GET /services/deploy/shortkey HTTP/1.1", "[HTTP/2] [1] [:path: /services/deploy/shortkey]"],
+        },
+      },
+    });
+    expect(JSON.stringify(d)).not.toMatch(/shortkey|deploy/);
+  });
+
+  it("the plan conflicts on a shown URL with a query instead of updating the stored monitor", async () => {
+    const stored = `https://ex.com/webhook/${SECRET}`;
+    const monitor = { ...EXISTING, request: { ...EXISTING.request, url: stored } };
+    const invoker: OperationInvoker = {
+      invoke: async (req) =>
+        req.operationId === "list-monitors"
+          ? { status: 200, body: { data: [monitor], meta: { project_id: "p1", next_cursor: null, more: false } } }
+          : api.invoke(req),
+    };
+    const desired = { ...DESIRED, markets: [{ ...DESIRED.markets[0], journeys: [{ key: "home", label: "Home", url: "https://ex.com/webhook/redacted?lang=fr" }] }] };
+    const env = await executeWorkflow(planWorkflow, manifest.specVersion, desired, invoker, ctx());
+    const plan = env.data.configurationPlan as ConfigurationPlan;
+    expect(plan.actions.find((a) => a.actionId === "conflict_http_fr_fr_home")?.reason).toMatch(/redacted path segment/);
+    expect(plan.actions.some((a) => a.disposition === "update")).toBe(false);
+  });
+
+  it("the plan conflicts instead of creating a monitor on a shown URL", async () => {
+    const mcp = { id: "m1", meta: { monitor_type: "mcp", name: "MCP tool", tags: [], project_id: "p1" }, setup: { url: "https://ex.com/webhook/redacted" } };
+    const invoker: OperationInvoker = {
+      invoke: async (req) =>
+        req.operationId === "list-monitors"
+          ? { status: 200, body: { data: [mcp], meta: { project_id: "p1", next_cursor: null, more: false } } }
+          : api.invoke(req),
+    };
+    const desired = { ...DESIRED, markets: [{ ...DESIRED.markets[0], journeys: [{ key: "home", label: "Home", url: "https://ex.com/webhook/redacted" }] }] };
+    const env = await executeWorkflow(planWorkflow, manifest.specVersion, desired, invoker, ctx());
+    const plan = env.data.configurationPlan as ConfigurationPlan;
+    expect(plan.actions.find((a) => a.actionId === "conflict_http_fr_fr_home")?.disposition).toBe("conflict");
+    expect(plan.actions.some((a) => a.disposition === "create")).toBe(false);
+  });
+
+  it("find_resources matches the shown form of a stored URL", () => {
+    const stored = "https://ex.com/fr/keys/house-keys";
+    const monitors = [{ id: "m1", meta: { monitor_type: "api", name: "Home", tags: [] }, request: { url: stored, method: "GET" } }];
+    for (const filter of [stored, publicUrl(stored)!]) {
+      const r = findResources({ monitors, workflows: [], schedules: [], filters: { url: filter } });
+      expect(r.total).toBe(1);
+      expect(r.matches[0].url).toBe("https://ex.com/fr/keys/redacted");
     }
   });
 });

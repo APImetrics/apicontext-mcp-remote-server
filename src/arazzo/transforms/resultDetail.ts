@@ -41,14 +41,22 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
   const category = typeof m.result_category === "string" ? m.result_category.toUpperCase() : null;
   const httpCode = typeof m.http_code === "number" || typeof m.http_code === "string" ? Number(m.http_code) : null;
   const url = str(m.url);
+  // The result URL's host drives the hooks.* rule when redacting paths found in the log or messages.
+  let urlHost = "";
+  try {
+    urlHost = url ? new URL(url).hostname : "";
+  } catch {
+    // An unparseable URL simply gives no host rule.
+  }
 
-  const messages = boundedLines(r.messages ?? m.messages, MAX_MESSAGES, sensitiveKey);
-  const fatalMessages = boundedLines(r.fatal_messages ?? m.fatal_messages, MAX_FATAL_MESSAGES, sensitiveKey);
-  // Agent log lines are raw client output, so any mention of a sensitive word drops the line.
+  const messages = boundedLines(r.messages ?? m.messages, MAX_MESSAGES, sensitiveKey, (l) => redactRelativePaths(l, urlHost));
+  const fatalMessages = boundedLines(r.fatal_messages ?? m.fatal_messages, MAX_FATAL_MESSAGES, sensitiveKey, (l) => redactRelativePaths(l, urlHost));
+  // Agent log lines are raw client output, so a sensitive mention drops the whole entry, not just its line.
   const log = redactLines(
     lines(r.log_messages ?? r.log ?? m.log_messages)
+      .filter((entry) => !LOG_SENSITIVE.test(entry) && !CERTIFICATE_LINE.test(entry.trim()))
       .flatMap(splitEntry)
-      .map(redactSentLine)
+      .map((l) => redactSentLine(l, urlHost))
       .filter((l) => l && !CERTIFICATE_LINE.test(l)),
     (l) => LOG_SENSITIVE.test(l),
   );
@@ -170,9 +178,17 @@ function lines(v: unknown): string[] {
   return out;
 }
 
-function redactLines(input: string[], drop: (line: string) => boolean): string[] {
+/** A request line as agents print it without the ">" curl marker: "GET /path HTTP/1.1". */
+const REQUEST_LINE = /^[A-Z]+ \/\S* HTTP\/[\d.]+$/;
+/** The status line of a response entry; it stays, the headers below it do not. */
+const RESPONSE_STATUS = /^HTTP\/[\d.]+ \d{3}/;
+/** Relative request paths in free text, e.g. "Calling GET /webhook/x123". */
+const METHOD_PATH = /\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)(\s+)(\/[^\s?#"']*)/g;
+
+function redactLines(input: string[], drop: (line: string) => boolean, transform: (line: string) => string = (l) => l): string[] {
   return input
     .filter((l) => !drop(l))
+    .map(transform)
     .map(scrub)
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l));
 }
@@ -181,12 +197,35 @@ function scrub(line: string): string {
   return redactText(line.replace(USERINFO, "$1").replace(QUERY, "$1"));
 }
 
-/** An entry's lines. In an entry that starts with ">" every line is something the agent sent, unless marked otherwise. */
+/** Relative paths after an HTTP method keep only what redactPath leaves of them. */
+function redactRelativePaths(text: string, host: string): string {
+  return text.replace(METHOD_PATH, (_, method: string, sep: string, path: string) => `${method}${sep}${redactPath(path, host)}`);
+}
+
+/**
+ * An entry's lines. In an entry that starts with ">" every line is something the agent sent, unless marked
+ * otherwise; a bare request line marks the entry sent too. A response entry keeps its status line and header names
+ * only, and never reaches past the first blank line to the body.
+ */
 function splitEntry(entry: string): string[] {
-  const [first, ...rest] = entry.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const raw = entry.split(/\r?\n/);
+  if (/^\s*</.test(raw[0])) {
+    const blank = raw.findIndex((l) => !l.trim());
+    const kept = (blank === -1 ? raw : raw.slice(0, blank)).map((l) => l.trim()).filter(Boolean);
+    return kept.map(redactResponseLine);
+  }
+  const [first, ...rest] = raw.map((l) => l.trim()).filter(Boolean);
   if (!first) return [];
-  if (!first.startsWith(">")) return [first, ...rest];
-  return [first, ...rest.map((l) => (/^[<>*]/.test(l) ? l : `> ${l}`))];
+  if (!first.startsWith(">") && !REQUEST_LINE.test(first)) return [first, ...rest];
+  return [first.startsWith(">") ? first : `> ${first}`, ...rest.map((l) => (/^[<>*]/.test(l) ? l : `> ${l}`))];
+}
+
+/** A response line: the status line stays, header lines keep their names, anything else is hidden. */
+function redactResponseLine(line: string): string {
+  const body = line.replace(/^<\s*/, "");
+  if (RESPONSE_STATUS.test(body)) return line;
+  const name = /^(:?[!#$%&'*+.^`|~\w-]+)\s*:/.exec(body)?.[1];
+  return name ? `< ${name}: ${REDACTED}` : `< ${REDACTED}`;
 }
 
 /** Headers the agent sends whose values say nothing secret. */
@@ -196,21 +235,22 @@ const PLAIN_HEADER = /^(:method|:scheme|:authority|host|user-agent|accept|accept
  * A log line for something the agent sent. A monitor's own headers can be named anything, so only plain headers keep
  * their value; the request line and HTTP/2 :path keep the path, with credential-looking segments replaced.
  */
-function redactSentLine(line: string): string {
+function redactSentLine(line: string, host: string): string {
   const request = /^(>\s*[A-Z]+\s+)(\/[^\s?#]*)(?:[?#]\S*)?(.*)$/.exec(line);
-  if (request) return `${request[1]}${redactPath(request[2])}${request[3]}`;
-  const h2 = /^(.*\[HTTP\/[23]\] \[\d+\] \[)(:?[\w-]+): (.*)\]$/.exec(line);
+  if (request) return `${request[1]}${redactPath(request[2], host)}${request[3]}`;
+  // The HTTP/2 and older curl prefixes keep the same header-name class as the HTTP/1 pattern below.
+  const h2 = /^(.*\[HTTP\/[23]\] \[\d+\] \[|(?:\*\s+)?h2h3 \[|(?:\*\s+)?h2 \[)(:?[!#$%&'*+.^`|~\w-]+): (.*)\]$/.exec(line);
   const header = h2 ?? /^(>\s*)([!#$%&'*+.^`|~\w-]+):\s*(.*)$/.exec(line);
   // A sent line in no known shape (a folded header, say) keeps nothing.
   if (!header) return /^>\s*\S/.test(line) ? `> ${REDACTED}` : line;
   const [, prefix, name, value] = header;
   if (PLAIN_HEADER.test(name)) return line;
-  const shown = name === ":path" ? redactPath(value.replace(/[?#].*$/, "")) : REDACTED;
+  const shown = name === ":path" ? redactPath(value.replace(/[?#].*$/, ""), host) : REDACTED;
   return `${prefix}${name}: ${shown}${h2 ? "]" : ""}`;
 }
 
-function boundedLines(v: unknown, max: number, drop: (line: string) => boolean): string[] {
-  return redactLines(lines(v), drop).slice(0, max);
+function boundedLines(v: unknown, max: number, drop: (line: string) => boolean, transform: (line: string) => string = (l) => l): string[] {
+  return redactLines(lines(v), drop, transform).slice(0, max);
 }
 
 /** Keep both ends of a long log: how the connection started and where it stopped. */
