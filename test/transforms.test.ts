@@ -7,6 +7,7 @@ import { summarizeRunOutcome } from "../src/arazzo/transforms/runOutcome";
 import { summarizeFailures } from "../src/arazzo/transforms/failures";
 import { summarizeResultDetail } from "../src/arazzo/transforms/resultDetail";
 import { DERIVATIONS } from "../src/arazzo/derived/registry";
+import { sanitizeDetail } from "../src/arazzo/errors";
 import { z } from "zod";
 
 const group = (locationId: string | null, sample_count: number, pass_count: number, metrics: Record<string, any>) => ({
@@ -149,6 +150,17 @@ describe("findResources", () => {
     expect(r.matches[0]).toMatchObject({ id: "m1", schedules: [{ id: "s1", frequency: 300 }], workflows: [{ id: "w1" }] });
   });
 
+  it("matches a stored URL with a query when the filter leaves the query out", () => {
+    const withQuery = [
+      { id: "m3", meta: { monitor_type: "api", name: "Auth API", tags: [] }, request: { url: "https://ex.com/api?token=k", method: "GET" } },
+    ];
+    const by = (url: string) => findResources({ monitors: withQuery, workflows: [], schedules: [], filters: { url } });
+    expect(by("https://ex.com/api").total).toBe(1);
+    expect(by("https://ex.com/api?token=k").total).toBe(1);
+    expect(by("https://ex.com/api").matches[0].url).not.toContain("token");
+    expect(by("https://ex.com/api?token=other").total).toBe(0);
+  });
+
   it("filters by type/tag/ids and truncates to limit", () => {
     expect(findResources({ monitors, workflows, schedules, filters: { type: "schedule" } }).matches[0]).toMatchObject({ id: "s1", targetIds: ["m1", "w1"] });
     expect(findResources({ monitors, workflows, schedules, filters: { tag: "prod" } }).matches.map((m) => m.id)).toEqual(["m1"]);
@@ -160,6 +172,18 @@ describe("findResources", () => {
 
   it("refuses an empty filter", () => {
     expect(() => findResources({ monitors, workflows, schedules, filters: {} })).toThrow(/at least one/);
+  });
+});
+
+describe("sanitizeDetail", () => {
+  it("stays linear on a large body of URLs with no query separator", () => {
+    const started = Date.now();
+    sanitizeDetail("http://ex.com/a,".repeat(32768));
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("stops redacting a URL's query at the next URL", () => {
+    expect(sanitizeDetail("https://a.com/x,https://b.com/y?k=v")).toBe("https://a.com/x,https://b.com/y?[redacted]");
   });
 });
 

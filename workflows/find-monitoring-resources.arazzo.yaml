@@ -30,7 +30,7 @@ workflows:
           type: string
           minLength: 1
           maxLength: 2048
-          description: Match monitors whose target URL equals this (scheme/host case-insensitive, trailing slash ignored).
+          description: Match monitors whose target URL equals this (scheme/host case-insensitive, trailing slash ignored; the stored URL's user info, query and fragment may be left out).
         tag:
           type: string
           minLength: 1

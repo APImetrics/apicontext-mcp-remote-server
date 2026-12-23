@@ -65,6 +65,6 @@ function redactText(text: string): string {
   return text
     .replace(/\b(Bearer|Basic|Token)\s+[^\s"',;]+/gi, "$1 [redacted]")
     .replace(/(https?:\/\/)[^\s/@"']+@/gi, "$1[redacted]@")
-    .replace(/(https?:\/\/[^\s?#"']*)[?#][^\s"']*/gi, "$1?[redacted]")
+    .replace(/(https?:\/\/(?:(?!https?:\/\/)[^\s?#"'])*)[?#][^\s"']*/gi, "$1?[redacted]")
     .replace(/((?:token|secret|password|api[-_]?key|signature|sig)\s*[=:]\s*)[^\s&"',;]+/gi, "$1[redacted]");
 }

@@ -72,7 +72,7 @@ export function findResources(args: Record<string, unknown>) {
       (!filters.type || r.kind === filters.type) &&
       (!ids || ids.has(r.id)) &&
       (!q || r.name.toLowerCase().includes(q)) &&
-      (!url || normalizeUrl(r.url) === url) &&
+      (!url || normalizeUrl(r.url) === url || normalizeUrl(publicUrl(r.url)) === url) &&
       (!filters.tag || r.tags.includes(filters.tag)),
   );
   matches.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
