@@ -12,6 +12,7 @@ import { findResources } from "./findResources";
 import { summarizeFailures } from "./failures";
 import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
+import { publicAgents, publicMonitorIdentity, publicMonitorInventory } from "./inventoryExposure";
 
 export { TransformInputError };
 
@@ -38,6 +39,24 @@ const count: Transform = {
 
 const all: Transform[] = [
   count,
+  {
+    name: "publicMonitorIdentity",
+    description: "Monitor identity without request configuration or credentials.",
+    requiredArgs: ["monitor"],
+    apply: (a) => publicMonitorIdentity(a),
+  },
+  {
+    name: "publicAgents",
+    description: "The project's agent list without agent network addresses.",
+    requiredArgs: ["agents"],
+    apply: (a) => publicAgents(a),
+  },
+  {
+    name: "publicMonitorInventory",
+    description: "Project monitor discovery fields without request credentials.",
+    requiredArgs: ["monitors"],
+    apply: (a) => publicMonitorInventory(a),
+  },
   {
     name: "inventorySummary",
     description: "Counts monitors by type, workflows, schedules and agents.",

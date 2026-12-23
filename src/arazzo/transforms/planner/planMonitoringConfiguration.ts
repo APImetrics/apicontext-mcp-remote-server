@@ -9,6 +9,7 @@
  */
 import { TransformInputError } from "../errors";
 import { locationsForRegion, normalizeAgents, type AgentInventory } from "../agents";
+import { publicUrl } from "../inventoryExposure";
 import { canonicalJson, sha256Hex } from "./canonical";
 import {
   normalizeMonitors,
@@ -42,6 +43,9 @@ export const DEFAULTS = {
   consistency: { enabled: false, frequencySeconds: 3600, locationIds: [] as string[], workflowMarketKeys: [] as string[] },
 };
 const HIGH_VOLUME_PER_DAY = 50_000;
+/** What redacted output puts in place of a removed value; never part of a real target. */
+const URL_PLACEHOLDER = /\[redacted\]|%5Bredacted%5D/i;
+const SEND_FULL_URL = "Send the full URL as configured, including any user info, query and fragment.";
 
 const OPS = {
   http: { resourceType: "http_monitor", create: "create-call", update: "update-call", get: "get-call", del: "delete-call", param: "call_id", idPointer: "/id" },
@@ -194,6 +198,9 @@ class Planner {
     if (existing?.projectId && existing.projectId !== this.projectId) {
       return this.unresolved(base, "conflict", `"${name}" belongs to project ${existing.projectId}`, [existing.id]);
     }
+    if (URL_PLACEHOLDER.test(url)) {
+      return this.unresolved(base, "conflict", `The URL for "${name}" contains a redaction placeholder. ${SEND_FULL_URL}`);
+    }
     const diffs = existing ? monitorDiffs(kind, existing, url) : undefined;
     if (existing && diffs!.length === 0) {
       return this.resolved(base, "reuse", { existing, reason: `Existing ${label} monitor ${existing.id} already matches.` });
@@ -202,6 +209,9 @@ class Planner {
       return this.unresolved(base, "conflict", `${sameUrl.length} existing ${label} monitors target ${url}`, sameUrl.map((m) => m.id));
     }
     if (existing) {
+      if (leavesOutStoredDetail(existing.url, url)) {
+        return this.unresolved(base, "conflict", `Updating "${name}" would remove part of its stored URL. ${SEND_FULL_URL}`, [existing.id]);
+      }
       return this.resolved(base, "update", {
         existing,
         body: kind === "http" ? httpUpdateBody(existing, name, url) : browserUpdateBody(existing, name, url),
@@ -216,6 +226,15 @@ class Planner {
         logicalKey,
         message: `Existing ${label} monitor ${sameUrl[0].id} ("${sameUrl[0].name}") already targets ${url}; a new monitor will be created.`,
         candidates: [sameUrl[0].id],
+      });
+    }
+    const fuller = pool.filter((m) => m.url !== undefined && !sameUrl.includes(m) && leavesOutStoredDetail(m.url, url) && queryEmptyOrEqual(m.url, url));
+    if (fuller.length) {
+      this.warnings.push({
+        code: "FULLER_URL_EXISTS",
+        logicalKey,
+        message: `An existing ${label} monitor targets ${url} with more URL detail than was sent; a new monitor will be created without it. ${SEND_FULL_URL}`,
+        candidates: fuller.map((m) => m.id),
       });
     }
     return this.resolved(base, "create", {
@@ -596,6 +615,25 @@ function monitorDiffs(kind: "http" | "browser", m: ExistingMonitor, url: string)
     if (!h || h.value !== AGENT_HEADER.value) diffs.push(`header ${AGENT_HEADER.key}`);
   }
   return diffs;
+}
+
+/**
+ * Whether `url` is the form of `stored` with user info, query or fragment left out while `stored` holds it, so
+ * writing `url` over `stored` would lose that part.
+ */
+function leavesOutStoredDetail(stored: string | undefined, url: string): boolean {
+  if (stored === undefined) return false;
+  const shown = normalizeUrl(publicUrl(stored));
+  if (shown === undefined || shown !== normalizeUrl(publicUrl(url))) return false;
+  const s = new URL(stored.trim());
+  const t = new URL(url.trim());
+  return Boolean((s.username && !t.username) || (s.password && !t.password) || (s.search && !t.search) || (s.hash && !t.hash));
+}
+
+/** Whether `url` carries no query or the same query as `stored`. Only call after `leavesOutStoredDetail` returned true. */
+function queryEmptyOrEqual(stored: string, url: string): boolean {
+  const sent = new URL(url.trim()).search;
+  return !sent || new URL(stored.trim()).search === sent;
 }
 
 function httpUpdateBody(m: ExistingMonitor, name: string, url: string) {
