@@ -334,6 +334,89 @@ describe("secrets in URL paths and text", () => {
     expect(plan.actions.some((a) => a.disposition === "create")).toBe(false);
   });
 
+  it("result_detail drops certificate entries that carry curl's * marker or a PEM block", () => {
+    const log = (entry: string) => summarizeResultDetail({ result: { log_messages: [entry] } }).log;
+    expect(log("* Server certificate:\n-----BEGIN CERTIFICATE-----\nPEMCANARY")).toEqual([]);
+    expect(log("* Connected\n* Server certificate:\n-----BEGIN CERTIFICATE-----\nPEMCANARY")).toEqual(["* Connected"]);
+    expect(log("*  subject: CN=CN_CANARY")).toEqual([]);
+  });
+
+  it("result_detail hides received header values that start partway through an entry", () => {
+    const log = (entry: string) => summarizeResultDetail({ result: { log_messages: [entry] } }).log;
+    expect(log("* Connected\n< X-Session-Id: A_CANARY")).toEqual(["* Connected", "< X-Session-Id: [redacted]"]);
+    expect(log("> GET / HTTP/1.1\n< X-Session-Id: B_CANARY\n\nC_CANARY")).toEqual(["> GET / HTTP/1.1", "< X-Session-Id: [redacted]"]);
+    expect(log("HTTP/1.1 200 OK\r\nX-Session-Id: D_CANARY\r\n\r\nE_CANARY")).toEqual(["HTTP/1.1 200 OK", "< X-Session-Id: [redacted]"]);
+  });
+
+  it("result_detail keeps the connection error that shares an entry with a response or certificate", () => {
+    const log = (entry: string) => summarizeResultDetail({ result: { log_messages: [entry] } }).log;
+    expect(log("* Connected\n< HTTP/1.1 200 OK\n* Recv failure: Connection reset by peer")).toEqual(["* Connected", "< HTTP/1.1 200 OK", "* Recv failure: Connection reset by peer"]);
+    expect(log("* Server certificate:\n*  subject: CN=CN_CANARY\n* SSL certificate problem: certificate has expired")).toEqual(["* SSL certificate problem: certificate has expired"]);
+  });
+
+  it("result_detail hides headers after a request line partway through an entry", () => {
+    const d = summarizeResultDetail({ result: { log_messages: [`* Connected\nGET /webhook/${SECRET} HTTP/1.1\nX-Session-Id: H_CANARY`] } });
+    expect(d.log).toEqual(["* Connected", "> GET /webhook/redacted HTTP/1.1", "> X-Session-Id: [redacted]"]);
+  });
+
+  it("result_detail redacts method paths in log lines and the result text", () => {
+    const d = summarizeResultDetail({ result: { meta: { result: `Calling GET /webhook/${SECRET}` }, log_messages: [`Calling GET /webhook/${SECRET}`] } });
+    expect(d.log).toEqual(["Calling GET /webhook/redacted"]);
+    expect(d.result).toBe("Calling GET /webhook/redacted");
+  });
+
+  it("result_detail keeps sent and response state across curl's own lines", () => {
+    const log = (entry: string) => JSON.stringify(summarizeResultDetail({ result: { log_messages: [entry] } }).log);
+    expect(log("< HTTP/1.1 200 OK\r\n* note\r\nX-Session-Id: A_CANARY\r\n\r\nB_CANARY")).not.toContain("CANARY");
+    expect(log("> POST /x HTTP/1.1\r\n* note\r\nX-Custom: C_CANARY\r\n\r\n<a>\r\n* x\r\nD_CANARY")).not.toContain("CANARY");
+    expect(log("CONNECT ex.com:443 HTTP/1.1\r\nX-Custom: E_CANARY")).not.toContain("CANARY");
+    expect(log("Request failed:\n<urlopen error Name or service not known>")).toContain("Name or service not known");
+  });
+
+  it("result_detail drops PEM lines sent one per entry, and keeps the error after a cut-off block", () => {
+    const d = summarizeResultDetail({
+      result: {
+        log_messages: ["-----BEGIN CERTIFICATE-----\n", "MIIBabc+/=\n", "-----END CERTIFICATE-----\n", "*  common name: CN_CANARY (matched)",
+          "* Server certificate:\n-----BEGIN CERTIFICATE-----\nMIIB\n* SSL certificate problem: certificate has expired"],
+      },
+    });
+    expect(d.log).toEqual(["* SSL certificate problem: certificate has expired"]);
+  });
+
+  it("result_detail keeps a connection failure after a response or request partway through an entry", () => {
+    const log = (entry: string) => summarizeResultDetail({ result: { log_messages: [entry] } }).log;
+    expect(log("* Connected\n< HTTP/1.1 200 OK\n\nBODY_CANARY\n* Recv failure: Connection reset by peer")).toEqual(["* Connected", "< HTTP/1.1 200 OK", "* Recv failure: Connection reset by peer"]);
+    expect(log("Connected to proxy\nCONNECT ex.com:443 HTTP/1.1\nRecv failure: Connection reset by peer")).toContain("Recv failure: Connection reset by peer");
+    expect(JSON.stringify(log("< HTTP/1.1 200 OK\n< \n{\n* internal-note BODY_CANARY\n}"))).not.toContain("CANARY");
+    expect(log("unable to load cert: expected -----BEGIN CERTIFICATE-----")).toHaveLength(1);
+  });
+
+  it("result_detail keeps curl error lines and the exchange after a redirect", () => {
+    const log = (entry: string) => summarizeResultDetail({ result: { log_messages: [entry] } }).log;
+    expect(log("* Connected\n> GET /a HTTP/1.1\ncurl: (56) Recv failure: Connection reset by peer")).toContain("curl: (56) Recv failure: Connection reset by peer");
+    const d = log("* Connected\n> GET /a HTTP/1.1\n< HTTP/1.1 301 Moved\n< Location: /b\n\nBODY_CANARY\n* Issue another request\n> GET /b HTTP/1.1\n< HTTP/1.1 502 Bad Gateway\n* Failed to connect");
+    expect(d).toContain("< HTTP/1.1 502 Bad Gateway");
+    expect(d).toContain("* Failed to connect");
+    expect(JSON.stringify(d)).not.toContain("CANARY");
+  });
+
+  it("result_detail treats an absolute-form request line as sent", () => {
+    const d = summarizeResultDetail({ result: { log_messages: [`GET https://ex.com/webhook/${SECRET}?k=Q_CANARY HTTP/1.1\r\nX-Custom: H_CANARY`] } });
+    expect(d.log).toEqual(["> GET https://ex.com/webhook/redacted HTTP/1.1", "> X-Custom: [redacted]"]);
+  });
+
+  it("result_detail redacts message paths after a lowercase method or in quotes", () => {
+    const d = summarizeResultDetail({ result: { messages: [`Calling get /webhook/${SECRET}`, `GET "/webhook/${SECRET}"`] } });
+    expect(d.messages).toEqual(["Calling get /webhook/redacted", 'GET "/webhook/redacted"']);
+  });
+
+  it("the plan conflicts on a percent-encoded redacted path segment", async () => {
+    const desired = { ...DESIRED, markets: [{ ...DESIRED.markets[0], journeys: [{ key: "home", label: "Home", url: "https://ex.com/webhook/%72edacted" }] }] };
+    const env = await executeWorkflow(planWorkflow, manifest.specVersion, desired, api, ctx());
+    const plan = env.data.configurationPlan as ConfigurationPlan;
+    expect(plan.actions.find((a) => a.actionId === "conflict_http_fr_fr_home")?.reason).toMatch(/redacted path segment/);
+  });
+
   it("find_resources matches the shown form of a stored URL", () => {
     const stored = "https://ex.com/fr/keys/house-keys";
     const monitors = [{ id: "m1", meta: { monitor_type: "api", name: "Home", tags: [] }, request: { url: stored, method: "GET" } }];

@@ -207,7 +207,8 @@ class Planner {
     }
     // Shown URLs replace credential-looking path segments; that word must never be written as a path, in a path
     // segment or as one (a query string does not hide it, so the pathname is checked).
-    if (/\/redacted(\/|$)/i.test(new URL(url).pathname)) {
+    const decodedPath = new URL(url).pathname.replace(/%[0-9a-f]{2}/gi, (c) => String.fromCharCode(parseInt(c.slice(1), 16)));
+    if (/\/redacted(\/|$)/i.test(decodedPath)) {
       return this.unresolved(base, "conflict", `The URL for "${name}" has a redacted path segment. ${SEND_FULL_URL}`, existing ? [existing.id] : undefined);
     }
     if (sameUrl.length > 1) {
