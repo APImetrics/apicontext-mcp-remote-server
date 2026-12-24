@@ -45,7 +45,7 @@ export const DEFAULTS = {
 const HIGH_VOLUME_PER_DAY = 50_000;
 /** What redacted output puts in place of a removed value; never part of a real target. */
 const URL_PLACEHOLDER = /\[redacted\]|%5Bredacted%5D/i;
-const SEND_FULL_URL = "Send the full URL as configured, including any user info, query and fragment.";
+const SEND_FULL_URL = "Send the full URL as configured, including its whole path and any user info, query and fragment.";
 
 const OPS = {
   http: { resourceType: "http_monitor", create: "create-call", update: "update-call", get: "get-call", del: "delete-call", param: "call_id", idPointer: "/id" },
@@ -204,6 +204,12 @@ class Planner {
     const diffs = existing ? monitorDiffs(kind, existing, url) : undefined;
     if (existing && diffs!.length === 0) {
       return this.resolved(base, "reuse", { existing, reason: `Existing ${label} monitor ${existing.id} already matches.` });
+    }
+    // Shown URLs replace credential-looking path segments; that word must never be written as a path, in a path
+    // segment or as one (a query string does not hide it, so the pathname is checked).
+    const decodedPath = new URL(url).pathname.replace(/%[0-9a-f]{2}/gi, (c) => String.fromCharCode(parseInt(c.slice(1), 16)));
+    if (/\/redacted(\/|$)/i.test(decodedPath)) {
+      return this.unresolved(base, "conflict", `The URL for "${name}" has a redacted path segment. ${SEND_FULL_URL}`, existing ? [existing.id] : undefined);
     }
     if (sameUrl.length > 1) {
       return this.unresolved(base, "conflict", `${sameUrl.length} existing ${label} monitors target ${url}`, sameUrl.map((m) => m.id));
@@ -593,7 +599,12 @@ async function fingerprint(
   agents: AgentInventory,
 ): Promise<string> {
   const lines = [
-    ...monitors.map((m) => `monitor:${m.id}:${m.lastUpdate ?? ""}`),
+    // Content as well as last_update, so a change is caught even if the timestamp is missing. Header values and URL
+    // credentials are left out: the hash is returned to the client and must not be a way to test guesses at them.
+    ...monitors.map(
+      (m) =>
+        `monitor:${m.id}:${m.lastUpdate ?? ""}:${canonicalJson([m.name, publicUrl(m.url), m.method, [...m.tags].sort(), m.headers.map((h) => h.key).sort()])}`,
+    ),
     ...workflows.map((w) => `workflow:${w.id}:${w.lastUpdate ?? ""}`),
     ...schedules.map((s) => `schedule:${s.id}:${s.lastUpdate ?? ""}`),
     ...[...agents.locations.values()].map((a) => `agent:${a.id}:${a.type}:${a.country ?? ""}`),

@@ -77,7 +77,7 @@ export function findResources(args: Record<string, unknown>) {
   );
   matches.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 
-  // Match on the stored URL, but never return its userinfo, query or fragment.
+  // Match on the stored or shown URL, but never return its userinfo, query or fragment.
   const visible = matches.slice(0, limit).map((m) => (m.url === undefined ? m : { ...m, url: publicUrl(m.url) }));
   return { total: matches.length, truncated: matches.length > limit, matches: visible };
 }

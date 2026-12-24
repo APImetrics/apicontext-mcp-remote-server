@@ -16,6 +16,7 @@
  */
 import { executeWorkflow, pathSegment } from "../arazzo/executor";
 import { TransportError, WorkflowError, sanitizeDetail } from "../arazzo/errors";
+import { publicUrl } from "../arazzo/transforms/inventoryExposure";
 import type {
   EnvelopeError,
   ExecutionContext,
@@ -120,7 +121,8 @@ export async function applyPlan(
   });
 
   // 1. Re-plan against live inventory (reuses the read-only workflow).
-  const planEnv = await executeWorkflow(deps.planWorkflow, deps.specVersion, desired, invoker, ctx);
+  // The whole plan: its update and restore bodies carry the existing header values, which stay on the server.
+  const planEnv = await executeWorkflow(deps.planWorkflow, deps.specVersion, desired, invoker, ctx, { unpublished: true });
   operations.push(...planEnv.lineage.operations);
   if (planEnv.status === "error" || !planEnv.data.configurationPlan) {
     return envelope("error", {}, `Could not compute the plan: ${planEnv.error?.message ?? "unknown error"}`, {
@@ -263,7 +265,7 @@ export async function applyPlan(
         for (const [pointer, expectedRaw] of Object.entries(v.expect)) {
           const expected = resolveRefs(expectedRaw, responses, action.actionId);
           const actual = getPointer(res.body, pointer);
-          if (!matches(pointer, expected, actual)) mismatches.push({ pointer, expected, actual });
+          if (!matches(pointer, expected, actual)) mismatches.push({ pointer, expected, actual: shown(pointer, actual) });
         }
       }
       verification.push({ actionId: action.actionId, resourceId, ok: mismatches.length === 0, mismatches });
@@ -348,6 +350,11 @@ function resolveRefs(value: unknown, responses: Map<string, unknown>, forAction:
     return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveRefs(v, responses, forAction)]));
   }
   return value;
+}
+
+/** A read-back URL is whatever the API holds, which may carry credentials the caller never supplied. */
+function shown(pointer: string, value: unknown): unknown {
+  return pointer.endsWith("/url") && value !== undefined ? (publicUrl(value) ?? "[redacted]") : value;
 }
 
 function matches(pointer: string, expected: unknown, actual: unknown): boolean {

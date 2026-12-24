@@ -1,3 +1,4 @@
+import { redactText } from "./redaction";
 import type { ErrorCode } from "./types";
 
 /** An execution failure that is safe to surface through MCP once sanitized. */
@@ -42,29 +43,54 @@ export function sanitizeDetail(body: unknown): string | undefined {
   return text.length > MAX_DETAIL_CHARS ? `${text.slice(0, MAX_DETAIL_CHARS)}…` : text;
 }
 
-function redact(value: unknown, depth: number): unknown {
+function redact(value: unknown, depth: number, inHeaders = false): unknown {
   if (depth > 6) return "[…]";
-  if (typeof value === "string") return redactText(value);
-  if (Array.isArray(value)) return value.slice(0, 5).map((v) => redact(v, depth + 1));
+  // Inside headers and parameters every value can be a credential, whatever its name, so string leaves keep only a
+  // header name and the other scalars are dropped.
+  if (typeof value === "string") return inHeaders ? headerLine(value) : redactText(value);
+  if (inHeaders && (typeof value === "number" || typeof value === "boolean")) return "[redacted]";
+  if (Array.isArray(value)) return value.slice(0, 5).map((v) => redact(v, depth + 1, inHeaders));
   if (value && typeof value === "object") {
     const obj = value as Record<string, unknown>;
-    // Header lists arrive as { key|name: "Authorization", value: "..." } pairs.
+    // Header lists arrive as { key|name: "Authorization", value: "..." } pairs; only a pair's name field is kept.
     const label = [obj.key, obj.name, obj.header].find((x) => typeof x === "string") as string | undefined;
     const sensitivePair = label !== undefined && SENSITIVE_KEY.test(label);
+    const isPair = label !== undefined && "value" in obj;
+    // A ValidationError item locates the bad field in `loc`; the offending `input` and `ctx` can carry credentials.
+    const errorItem = Array.isArray(obj.loc);
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj)) {
-      out[k] = SENSITIVE_KEY.test(k) || (sensitivePair && k === "value") ? "[redacted]" : redact(v, depth + 1);
+      const nameField = inHeaders && isPair && (k === "key" || k === "name" || k === "header");
+      const hidden =
+        SENSITIVE_KEY.test(k) ||
+        ((sensitivePair || inHeaders) && k === "value") ||
+        (inHeaders && !nameField && typeof v !== "object") ||
+        (errorItem && (k === "input" || k === "ctx"));
+      const nested = inHeaders || /^(headers|parameters)$/i.test(k);
+      const headerBlock = /^headers$/i.test(k);
+      // A header string is sanitized by headerLines alone; recursing would collapse it to its first line.
+      out[k] =
+        hidden
+          ? "[redacted]"
+          : headerBlock && typeof v === "string"
+            ? headerLines(v)
+            : nameField && typeof v === "string"
+              ? redactText(v)
+              : redact(headerBlock ? headerLines(v) : v, depth + 1, nested);
     }
     return out;
   }
   return value;
 }
 
-/** Credentials that appear inside free text: auth schemes, URL userinfo and query strings, key=value pairs. */
-function redactText(text: string): string {
-  return text
-    .replace(/\b(Bearer|Basic|Token)\s+[^\s"',;]+/gi, "$1 [redacted]")
-    .replace(/(https?:\/\/)[^\s/@"']+@/gi, "$1[redacted]@")
-    .replace(/(https?:\/\/(?:(?!https?:\/\/)[^\s?#"'])*)[?#][^\s"']*/gi, "$1?[redacted]")
-    .replace(/((?:token|secret|password|api[-_]?key|signature|sig)\s*[=:]\s*)[^\s&"',;]+/gi, "$1[redacted]");
+/** Headers given as "Name: value" text keep their names only. Lists of pairs and maps are left to redact. */
+function headerLines(headers: unknown): unknown {
+  if (typeof headers === "string") return headers.split(/\r?\n/).filter(Boolean).map(headerLine).join("\n");
+  return Array.isArray(headers) ? headers.map((h) => (typeof h === "string" ? headerLine(h) : h)) : headers;
+}
+
+/** A header line keeps its name only: "Name: x" becomes "Name: [redacted]", a bare string "[redacted]". */
+function headerLine(l: string): string {
+  const name = /^\s*(:?[!#$%&'*+.^`|~\w-]+)\s*:/.exec(l)?.[1];
+  return name ? `${name}: [redacted]` : l.trim() && "[redacted]";
 }

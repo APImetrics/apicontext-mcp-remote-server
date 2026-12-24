@@ -7,6 +7,8 @@
 import { inventorySummary } from "./inventorySummary";
 import { buildRegionalEvidence, normalizePerformanceGroups } from "./performance";
 import { planMonitoringConfiguration } from "./planner/planMonitoringConfiguration";
+import { publicPlan } from "./planner/publicPlan";
+import type { ConfigurationPlan } from "./planner/types";
 import { summarizeRunOutcome } from "./runOutcome";
 import { findResources } from "./findResources";
 import { summarizeFailures } from "./failures";
@@ -25,6 +27,11 @@ export interface Transform {
   optionalArgs?: string[];
   /** Pure function of its (already-resolved) arguments. Throw TransformInputError on bad input. */
   apply(args: Record<string, unknown>): unknown | Promise<unknown>;
+  /**
+   * Turns the result into what an MCP client may see. The executor applies it unless the server itself is the consumer,
+   * so a result that carries credentials is redacted by default.
+   */
+  publish?(result: unknown): unknown;
 }
 
 const count: Transform = {
@@ -81,6 +88,7 @@ const all: Transform[] = [
     description: "Compares a desired demo configuration with inventory; returns a non-mutating action manifest.",
     requiredArgs: ["desired", "monitors", "workflows", "schedules", "agents", "projectId"],
     apply: (a) => planMonitoringConfiguration(a),
+    publish: (plan) => publicPlan(plan as ConfigurationPlan),
   },
   {
     name: "summarizeRunOutcome",

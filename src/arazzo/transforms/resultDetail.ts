@@ -1,3 +1,4 @@
+import { REDACTED, redactPath, redactText } from "../redaction";
 import { TransformInputError } from "./errors";
 
 const MAX_MESSAGES = 20;
@@ -13,9 +14,8 @@ const LOG_SENSITIVE = new RegExp(`${SENSITIVE.source}|\\bauth using\\b|with user
 const QUERY = /(^|[^\s'"?])\?(?=[^\s'"]*[=&])[^\s'"]*/g;
 /** Credentials embedded in a URL (scheme://user:pass@host). */
 const USERINFO = /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s'"/@]+@/gi;
-/** The server certificate block of the agent log; certificates are never returned. */
-const CERTIFICATE_LINE = /^(server certificate:|subject:|issuer:|start date:|expire date:|subjectaltname:|certificate level \d)/i;
-
+/** The server certificate block of the agent log, with or without curl's "*" marker; certificates are never returned. */
+const CERTIFICATE_LINE = /^(?:\*\s*)?(server certificate:|subject:|issuer:|start date:|expire date:|common name:|subjectaltname:|certificate level \d)/i;
 export type FailureStage = "dns" | "connect" | "tls" | "response" | "unknown";
 export type FailureReason =
   | "resolve_failed"
@@ -40,12 +40,25 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
   const category = typeof m.result_category === "string" ? m.result_category.toUpperCase() : null;
   const httpCode = typeof m.http_code === "number" || typeof m.http_code === "string" ? Number(m.http_code) : null;
   const url = str(m.url);
+  // The result URL's host drives the hooks.* rule when redacting paths found in the log or messages.
+  let urlHost = "";
+  try {
+    urlHost = url ? new URL(url).hostname : "";
+  } catch {
+    // An unparseable URL simply gives no host rule.
+  }
 
-  const messages = boundedLines(r.messages ?? m.messages, MAX_MESSAGES, sensitiveKey);
-  const fatalMessages = boundedLines(r.fatal_messages ?? m.fatal_messages, MAX_FATAL_MESSAGES, sensitiveKey);
-  // Agent log lines are raw client output, so any mention of a sensitive word drops the line.
+  const messages = boundedLines(r.messages ?? m.messages, MAX_MESSAGES, sensitiveKey, (l) => redactRelativePaths(l, urlHost));
+  const fatalMessages = boundedLines(r.fatal_messages ?? m.fatal_messages, MAX_FATAL_MESSAGES, sensitiveKey, (l) => redactRelativePaths(l, urlHost));
+  // Agent log lines are raw client output, so a sensitive mention drops the whole entry, not just its line.
   const log = redactLines(
-    lines(r.log_messages ?? r.log ?? m.log_messages).filter((l) => !CERTIFICATE_LINE.test(l)),
+    lines(r.log_messages ?? r.log ?? m.log_messages)
+      // A certificate dump is dropped whole. Curl's "*" lines can share an entry with the TLS error, so those go line by line.
+      .filter((entry) => !LOG_SENSITIVE.test(entry) && (entry.startsWith("*") || !CERTIFICATE_LINE.test(entry)))
+      .flatMap(splitEntry)
+      .filter(outsidePem())
+      .map((l) => redactRelativePaths(redactSentLine(l, urlHost), urlHost))
+      .filter((l) => l && !CERTIFICATE_LINE.test(l)),
     (l) => LOG_SENSITIVE.test(l),
   );
 
@@ -57,7 +70,7 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
     resultId: typeof r.id === "string" ? r.id : null,
     passed: category !== null ? category === "PASS" || category === "SLOW" : null,
     category,
-    result: str(m.result),
+    result: m.result && typeof m.result === "string" ? scrub(redactRelativePaths(m.result, urlHost)) : null,
     callId: str(m.call_id),
     callName: str(m.call_name),
     url: url ? scrub(url) : null,
@@ -111,6 +124,17 @@ function connectionTarget(m: Record<string, any>, log: string[]): { ip: string |
   return { ip, port };
 }
 
+/** What a connection failure looks like in the agent log, with the stage it implies and the reason. */
+const FAILURE_RULES: [RegExp, FailureStage | null, FailureReason][] = [
+  [/could not resolve|couldn't resolve|name or service not known|nxdomain/i, "dns", "resolve_failed"],
+  [/connection refused/i, "connect", "refused"],
+  [/no route to host|network is unreachable/i, "connect", "unreachable"],
+  [/ssl certificate problem|certificate verify failed|certificate has expired/i, "tls", "certificate"],
+  [/ssl_error|ssl routines|tls alert|handshake failure/i, "tls", "tls_error"],
+  [/connection reset|recv failure|send failure|empty reply from server/i, null, "reset"],
+  [/timed out|timeout was reached/i, null, "timeout"],
+];
+
 /**
  * Which stage a no-response failure stopped at, from the agent log. The
  * result's timing fields cannot answer this: tcp is null even when the
@@ -130,16 +154,7 @@ function classifyFailure(log: string[], messages: string[], url: string | null) 
     return "response";
   };
 
-  const rules: [RegExp, FailureStage | null, FailureReason][] = [
-    [/could not resolve|couldn't resolve|name or service not known|nxdomain/i, "dns", "resolve_failed"],
-    [/connection refused/i, "connect", "refused"],
-    [/no route to host|network is unreachable/i, "connect", "unreachable"],
-    [/ssl certificate problem|certificate verify failed|certificate has expired/i, "tls", "certificate"],
-    [/ssl_error|ssl routines|tls alert|handshake failure/i, "tls", "tls_error"],
-    [/connection reset|recv failure|send failure|empty reply from server/i, null, "reset"],
-    [/timed out|timeout was reached/i, null, "timeout"],
-  ];
-  for (const [re, stage, reason] of rules) {
+  for (const [re, stage, reason] of FAILURE_RULES) {
     const evidence = find(re);
     if (evidence) return { stage: stage ?? stageFromLog(), reason, evidence };
   }
@@ -166,19 +181,130 @@ function lines(v: unknown): string[] {
   return out;
 }
 
-function redactLines(input: string[], drop: (line: string) => boolean): string[] {
+/** A request line as agents print it without the ">" curl marker: "GET /path HTTP/1.1", or CONNECT and "*" forms. */
+const REQUEST_LINE = /^[A-Z]+ (?:\/\S*|https?:\/\/\S*|\*|[\w.\-[\]:]+:\d+) HTTP\/[\d.]+$/;
+/** The status line of a response entry; it stays, the headers below it do not. */
+const RESPONSE_STATUS = /^HTTP\/[\d.]+ \d{3}/;
+/** A line that opens with a header name is never taken for a failure message; error prefixes are not header names. */
+const HEADER_SHAPE = /^(?!curl: \(\d+\)|error:|\w*(?:Error|Exception):)[!#$%&'*+.^`|~\w-]+:/;
+/** Curl's note that a redirect or retry follows, which ends the body before it. */
+const NEXT_REQUEST = /^\*\s*Issue another request/;
+/** Where a response begins partway through an entry: a "<" header or status line, or an unmarked status line. */
+const RESPONSE_START = /^(?:<(?=\s|$|HTTP\/|[!#$%&'*+.^`|~\w-]+:)|HTTP\/[\d.]+ \d{3})/;
+/** Relative request paths in free text, e.g. "Calling GET /webhook/x123". */
+const METHOD_PATH = /\b(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)(\s+["']?)(\/[^\s?#"']*)/gi;
+
+function redactLines(input: string[], drop: (line: string) => boolean, transform: (line: string) => string = (l) => l): string[] {
   return input
     .filter((l) => !drop(l))
+    .map(transform)
     .map(scrub)
     .map((l) => (l.length > MAX_LINE_CHARS ? `${l.slice(0, MAX_LINE_CHARS)}…` : l));
 }
 
 function scrub(line: string): string {
-  return line.replace(USERINFO, "$1").replace(QUERY, "$1");
+  return redactText(line.replace(USERINFO, "$1").replace(QUERY, "$1"));
 }
 
-function boundedLines(v: unknown, max: number, drop: (line: string) => boolean): string[] {
-  return redactLines(lines(v), drop).slice(0, max);
+/** Relative paths after an HTTP method keep only what redactPath leaves of them. */
+function redactRelativePaths(text: string, host: string): string {
+  return text.replace(METHOD_PATH, (_, method: string, sep: string, path: string) => `${method}${sep}${redactPath(path, host)}`);
+}
+
+/**
+ * An entry's lines. After a ">" or bare request line, every line is something the agent sent, unless marked otherwise.
+ * After a "<" or status line, lines are a response: they keep the status line and header names only, and a blank line
+ * starts the body, which is not returned. Curl's own "*" lines stay, but in an entry that opens with "<" or in a body
+ * only those naming a connection failure do; so does an unmarked failure in an entry that opens with neither marker.
+ */
+function splitEntry(entry: string): string[] {
+  const out: string[] = [];
+  const lines = entry.split(/\r?\n/).map((l) => l.trim());
+  const opensReceived = lines[0].startsWith("<");
+  const opensMarked = opensReceived || lines[0].startsWith(">") || REQUEST_LINE.test(lines[0]);
+  let side: "sent" | "response" | null = null;
+  let body = false;
+  for (const [i, line] of lines.entries()) {
+    const failure = !HEADER_SHAPE.test(line) && FAILURE_RULES.some(([re]) => re.test(line));
+    // A redirect or retry starts a new exchange; anything unmarked in it is redacted as sent.
+    if (body && (NEXT_REQUEST.test(line) || REQUEST_LINE.test(line.replace(/^>\s*/, "")))) {
+      body = false;
+      side = "sent";
+    }
+    if (!line) {
+      body ||= side === "response";
+    } else if (line.startsWith("*")) {
+      if (failure || (!body && !opensReceived)) out.push(line);
+    } else if (body) {
+      continue;
+    } else if (RESPONSE_START.test(line) || (i === 0 && opensReceived)) {
+      side = "response";
+      out.push(redactResponseLine(line));
+    } else if (line.startsWith(">") || REQUEST_LINE.test(line)) {
+      side = "sent";
+      out.push(line.startsWith(">") ? line : `> ${line}`);
+    } else if (side === null || (failure && !opensMarked)) {
+      out.push(line);
+    } else {
+      out.push(side === "response" ? redactResponseLine(line) : `> ${line}`);
+    }
+  }
+  return out;
+}
+
+/** A filter that drops PEM blocks, whether they arrive as one entry or one line per entry, or cut off. */
+function outsidePem(): (line: string) => boolean {
+  let inside = false;
+  return (raw) => {
+    const line = raw.replace(/^[*<>]\s*/, "");
+    const begin = line.includes("-----BEGIN ");
+    const end = line.includes("-----END ");
+    if (begin && end) return false;
+    // Only a marker on its own opens a block; a message that merely mentions one stays.
+    if (/^-----BEGIN [A-Z0-9 ]+-----$/.test(line)) {
+      inside = true;
+      return false;
+    }
+    if (!inside) return true;
+    const content = /^(?:[A-Za-z0-9+/=]+|(?:Proc-Type|DEK-Info):.*)?$/.test(line);
+    inside = content;
+    return !end && !content;
+  };
+}
+
+/** A response line: the status line stays, header lines keep their names, anything else is hidden. */
+function redactResponseLine(line: string): string {
+  const body = line.replace(/^<\s*/, "");
+  if (RESPONSE_STATUS.test(body)) return line;
+  const name = /^(:?[!#$%&'*+.^`|~\w-]+)\s*:/.exec(body)?.[1];
+  return name ? `< ${name}: ${REDACTED}` : `< ${REDACTED}`;
+}
+
+/** Headers the agent sends whose values say nothing secret. */
+const PLAIN_HEADER = /^(:method|:scheme|:authority|host|user-agent|accept|accept-encoding|content-type|content-length|connection)$/i;
+
+/**
+ * A log line for something the agent sent. A monitor's own headers can be named anything, so only plain headers keep
+ * their value; the request line and HTTP/2 :path keep the path, with credential-looking segments replaced.
+ */
+function redactSentLine(line: string, host: string): string {
+  const request = /^(>\s*[A-Z]+\s+)(\/[^\s?#]*)(?:[?#]\S*)?(.*)$/.exec(line);
+  if (request) return `${request[1]}${redactPath(request[2], host)}${request[3]}`;
+  // Other request targets (a full URL, host:port or "*") stay whole here; scrub redacts a URL.
+  if (line.startsWith(">") && REQUEST_LINE.test(line.replace(/^>\s*/, ""))) return line;
+  // The HTTP/2 and older curl prefixes keep the same header-name class as the HTTP/1 pattern below.
+  const h2 = /^(.*\[HTTP\/[23]\] \[\d+\] \[|(?:\*\s+)?h2h3 \[|(?:\*\s+)?h2 \[)(:?[!#$%&'*+.^`|~\w-]+): (.*)\]$/.exec(line);
+  const header = h2 ?? /^(>\s*)([!#$%&'*+.^`|~\w-]+):\s*(.*)$/.exec(line);
+  // A sent line in no known shape (a folded header, say) keeps nothing.
+  if (!header) return /^>\s*\S/.test(line) ? `> ${REDACTED}` : line;
+  const [, prefix, name, value] = header;
+  if (PLAIN_HEADER.test(name)) return line;
+  const shown = name === ":path" ? redactPath(value.replace(/[?#].*$/, ""), host) : REDACTED;
+  return `${prefix}${name}: ${shown}${h2 ? "]" : ""}`;
+}
+
+function boundedLines(v: unknown, max: number, drop: (line: string) => boolean, transform: (line: string) => string = (l) => l): string[] {
+  return redactLines(lines(v), drop, transform).slice(0, max);
 }
 
 /** Keep both ends of a long log: how the connection started and where it stopped. */
