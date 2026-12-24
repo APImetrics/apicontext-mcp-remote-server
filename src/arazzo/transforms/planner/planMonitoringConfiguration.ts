@@ -233,7 +233,7 @@ class Planner {
         candidates: [sameUrl[0].id],
       });
     }
-    const fuller = pool.filter((m) => !sameUrl.includes(m) && leavesOutStoredDetail(m.url, url));
+    const fuller = pool.filter((m) => m.url !== undefined && !sameUrl.includes(m) && leavesOutStoredDetail(m.url, url) && queryEmptyOrEqual(m.url, url));
     if (fuller.length) {
       this.warnings.push({
         code: "FULLER_URL_EXISTS",
@@ -628,23 +628,22 @@ function monitorDiffs(kind: "http" | "browser", m: ExistingMonitor, url: string)
 }
 
 /**
- * Whether `url` is the form of `stored` that clients are shown (no user info, query or fragment) while `stored` holds
- * more. Writing `url` over `stored` would lose that part.
+ * Whether `url` is the form of `stored` with user info, query or fragment left out while `stored` holds it, so
+ * writing `url` over `stored` would lose that part.
  */
 function leavesOutStoredDetail(stored: string | undefined, url: string): boolean {
+  if (stored === undefined) return false;
   const shown = normalizeUrl(publicUrl(stored));
-  return shown !== undefined && shown === wholeUrl(url) && wholeUrl(stored!) !== shown;
+  if (shown === undefined || shown !== normalizeUrl(publicUrl(url))) return false;
+  const s = new URL(stored.trim());
+  const t = new URL(url.trim());
+  return Boolean((s.username && !t.username) || (s.password && !t.password) || (s.search && !t.search) || (s.hash && !t.hash));
 }
 
-/** normalizeUrl, keeping the user info and fragment that it ignores. */
-function wholeUrl(url: string): string | undefined {
-  try {
-    const u = new URL(url.trim());
-    const userInfo = u.username || u.password ? `${u.username}:${u.password}@` : "";
-    return `${userInfo}${normalizeUrl(url)}${u.hash}`;
-  } catch {
-    return normalizeUrl(url);
-  }
+/** Whether `url` carries no query or the same query as `stored`. Only call after `leavesOutStoredDetail` returned true. */
+function queryEmptyOrEqual(stored: string, url: string): boolean {
+  const sent = new URL(url.trim()).search;
+  return !sent || new URL(stored.trim()).search === sent;
 }
 
 function httpUpdateBody(m: ExistingMonitor, name: string, url: string) {
