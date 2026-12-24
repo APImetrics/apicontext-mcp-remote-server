@@ -13,9 +13,15 @@ workflows:
     description: >
       Look up resources in the selected project without listing the whole
       inventory. Give at least one filter: query (name substring), url
-      (monitor target), tag, type (api | www | mcp | workflow | schedule), or ids. Each match includes its
-      id, the schedules it belongs to, and (for monitors) the workflows that
-      include it. Use this to get the ids other tools need. Read-only.
+      (monitor target), tag, type (api | www | mcp | workflow | schedule), or ids.
+      All filters must match. Tags are case-sensitive. Each match lists direct
+      schedules. For monitors, viaWorkflows lists schedule and workflow ID pairs
+      for indirect membership. Check viaWorkflowsTruncated separately from
+      the top-level match limit. If true, viaWorkflowsTotal is the full count.
+      Look up the containing workflow IDs with type workflow in small batches
+      to read their direct schedules before concluding a path is absent.
+      A schedule can appear on both paths. Membership
+      alone does not confirm execution. Read-only.
       Requires select_project first.
     inputs:
       type: object

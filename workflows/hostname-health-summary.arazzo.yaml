@@ -1,0 +1,150 @@
+arazzo: 1.0.1
+info:
+  title: APIContext hostname health summary
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: hostname_health_summary
+    summary: Host health findings summary with coverage
+    description: >
+      Read-only exact-host health summary based on bounded recent execution records.
+      Returns matched findings with timestamps and explicit coverage limitations.
+      Performance data is not queried.
+      Reports positive observations separately from findings. No matching records leaves monitoring coverage unknown.
+      Never launches checks, establishes overall health, or diagnoses cause. Always returns incomplete coverage.
+      Suggests next verification steps when gaps exist. Requires select_project first.
+      Observed counts are lower bounds from the returned pages. Use monitor_health with a verified API monitor ID for aggregate counts.
+      Read-only.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [hostname]
+      properties:
+        hostname:
+          type: string
+          minLength: 1
+          description: Exact hostname (no wildcards, paths, or patterns). Case-insensitive exact match only.
+        from:
+          type: string
+          format: date-time
+          description: "Window start, UTC ISO 8601 (inclusive). Give from+to, or lastMinutes instead."
+        to:
+          type: string
+          format: date-time
+          description: "Window end, UTC ISO 8601 (exclusive). Give from+to, or lastMinutes instead."
+        lastMinutes:
+          type: integer
+          minimum: 1
+          maximum: 44640
+          description: "Relative window ending now, in minutes. Defaults to 60 when no window is given."
+    x-apicontext-derived-inputs:
+      window:
+        name: timeWindow
+        args:
+          from: $inputs.from
+          to: $inputs.to
+          lastMinutes: $inputs.lastMinutes
+          defaultLastMinutes: 60
+    steps:
+      # List failures for the hostname
+      - stepId: listFailures
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: FAIL }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      # List warnings for the hostname
+      - stepId: listWarnings
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: WARNING }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      # List slow results for the hostname
+      - stepId: listSlow
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: SLOW }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      # List successful results for the hostname
+      - stepId: listPasses
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: PASS }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 2
+          maxItems: 200
+          allowTruncation: true
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+    x-apicontext-transforms:
+      # Summarize the records with coverage gaps
+      summary:
+        name: hostnameSummary
+        args:
+          hostname: $inputs.hostname
+          window: $derived.window
+          passes: $steps.listPasses.outputs.items
+          failures: $steps.listFailures.outputs.items
+          warnings: $steps.listWarnings.outputs.items
+          slow: $steps.listSlow.outputs.items
+
+    x-apicontext-lineage:
+      windowFrom: $derived.window.from
+      windowTo: $derived.window.to
+
+    x-apicontext-summary: "Host health summary for {$inputs.hostname} from {$derived.window.from} to {$derived.window.to}. Coverage is incomplete. Inspect gaps and limitations before drawing conclusions."
