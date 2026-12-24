@@ -75,7 +75,7 @@ export function findResources(args: Record<string, unknown>) {
   if (filters.type) predicates.type = r => r.kind === filters.type;
   if (ids) predicates.ids = r => ids.has(r.id);
   if (q) predicates.query = r => r.name.toLowerCase().includes(q);
-  if (url) predicates.url = r => normalizeUrl(r.url) === url;
+  if (url) predicates.url = r => normalizeUrl(r.url) === url || normalizeUrl(publicUrl(r.url)) === url;
   if (filters.tag) predicates.tag = r => r.tags.includes(filters.tag!);
   const appliedFilters = Object.keys(predicates);
   const matches = all.filter(r => appliedFilters.every(k => predicates[k](r)));
