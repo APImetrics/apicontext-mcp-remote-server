@@ -83,10 +83,18 @@ describe("compile — repository workflows", () => {
   it("records optional inputs so absent ones can be omitted", () => {
     const { manifest } = compile({ specText, readOnlyAllowlist: allowlist, documents });
     const api = manifest.workflows.find((w) => w.workflowId === "api_performance_overview")!;
-    expect(api.optionalInputs).toEqual(["from", "lastMinutes", "locationIds", "to"]);
+    expect(api.optionalInputs).toEqual(["from", "group_by", "interval", "lastMinutes", "locationIds", "to"]);
     expect(api.derived.window).toEqual({
       name: "timeWindow",
-      args: { from: "$inputs.from", to: "$inputs.to", lastMinutes: "$inputs.lastMinutes" },
+      args: {
+        from: "$inputs.from",
+        to: "$inputs.to",
+        lastMinutes: "$inputs.lastMinutes",
+        interval: "$inputs.interval",
+        groupBy: "$inputs.group_by",
+        defaultGroupBy: ["monitor", "location"],
+        locations: "$inputs.locationIds",
+      },
     });
     const regional = manifest.workflows.find((w) => w.workflowId === "regional_performance_evidence")!;
     expect(regional.optionalInputs).toEqual(["from", "lastMinutes", "to"]); // measure/minSamples have defaults

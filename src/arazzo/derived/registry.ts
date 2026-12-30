@@ -6,6 +6,8 @@
  * reviewed TypeScript — YAML names them and passes arguments, nothing more.
  */
 
+import { bucketCount, INTERVAL_SECONDS, rowLimitProblem } from "../buckets";
+
 export class DerivationInputError extends Error {}
 
 export interface DerivationContext {
@@ -25,14 +27,15 @@ const MAX_WINDOW_MINUTES = 31 * 24 * 60;
 
 /**
  * timeWindow — resolve a UTC window from either an absolute `from`/`to` pair
- * or a relative `lastMinutes` (ending now, floored to the second).
+ * or a relative `lastMinutes` (ending now, floored to the second). With an
+ * `interval` or grouping, also refuse a query that would return too many rows.
  */
 const timeWindow: Derivation = {
   name: "timeWindow",
   description: "UTC window from from/to or lastMinutes.",
   requiredArgs: [],
-  optionalArgs: ["from", "to", "lastMinutes", "defaultLastMinutes"],
-  derive({ from, to, lastMinutes, defaultLastMinutes }, { now }) {
+  optionalArgs: ["from", "to", "lastMinutes", "defaultLastMinutes", "interval", "groupBy", "defaultGroupBy", "locations"],
+  derive({ from, to, lastMinutes, defaultLastMinutes, interval, groupBy, defaultGroupBy, locations }, { now }) {
     const hasAbsolute = from !== undefined || to !== undefined;
     if (hasAbsolute && lastMinutes !== undefined) {
       throw new DerivationInputError("Give either lastMinutes or both from and to, not both.");
@@ -65,11 +68,38 @@ const timeWindow: Derivation = {
         throw new DerivationInputError("The window may be at most 31 days.");
       }
     }
-    return {
+    const window = {
       from: start.toISOString(),
       to: end.toISOString(),
       minutes: Math.round((end.getTime() - start.getTime()) / 60_000),
     };
+    const grouping = (groupBy ?? defaultGroupBy) as string[] | undefined;
+    if (interval === undefined) {
+      if (grouping?.includes("interval")) throw new DerivationInputError('group_by "interval" needs an interval (e.g. P1D).');
+    } else {
+      if (typeof interval !== "string" || !(interval in INTERVAL_SECONDS)) {
+        throw new DerivationInputError(`interval must be one of ${Object.keys(INTERVAL_SECONDS).join(", ")}.`);
+      }
+      // Only the named locations can be counted before the query; the rows that come back are checked again.
+      const groups = grouping?.includes("location") && Array.isArray(locations) ? locations.length : 1;
+      const buckets = bucketCount(window.from, window.to, interval);
+      const counted = `${buckets} time buckets${groups > 1 ? ` times ${groups} locationIds` : ""}`;
+      const problem = rowLimitProblem(buckets * groups, groups, window, counted);
+      if (problem) {
+        const unknown = [
+          ...(grouping?.includes("monitor") ? ["monitors"] : []),
+          ...(grouping?.includes("location") && !Array.isArray(locations) ? ["locations"] : []),
+        ].join(" and ");
+        // The note is about the interval the message names, so it needs one.
+        const unsure =
+          unknown && problem.includes("smallest interval")
+            ? ` ${unknown[0].toUpperCase()}${unknown.slice(1)} are only known after the query, so that interval can still be too small; group_by ["interval"] gives one timeline without splitting by them.`
+            : "";
+        throw new DerivationInputError(problem + unsure);
+      }
+    }
+    // Only a workflow that declares a default grouping reads the grouping from here.
+    return defaultGroupBy === undefined ? window : { ...window, groupBy: grouping };
   },
 };
 

@@ -107,8 +107,8 @@ handled the failure. Error codes: `PROJECT_NOT_SELECTED`, `INVALID_INPUT`,
   | `find_monitoring_resources` | read | name/URL/tag/type/ids → ids with schedule and workflow membership; at least one filter required |
   | `project_inventory` | read | paginated monitors, workflows, schedules, agents + `summary` counts |
   | `brand_market_monitoring_setup` | read | `configurationPlan` — an action manifest (see below). **A plan, not configuration.** |
-  | `monitor_health` | read | one API monitor's record + normalized performance for a window |
-  | `api_performance_overview` | read | API performance rows by monitor × location for a UTC window |
+  | `monitor_health` | read | one API monitor's record + normalized performance for a window, optionally per time bucket (`interval`) |
+  | `api_performance_overview` | read | API performance rows by monitor × location (or as `group_by` says) for a UTC window, optionally per time bucket (`interval`) |
   | `browser_performance_overview` | read | browser vitals/timing/page-weight rows by monitor × location |
   | `regional_performance_evidence` | read | baseline-relative per-location deltas + quality flags (descriptive only) |
   | `run_and_collect` | **write** | runs a monitor now (optionally from one location), polls `get-result` every 3 s for up to ~60 s, returns pass/fail + result id |
@@ -149,7 +149,7 @@ APIContext extensions (anything else starting with `x-` is rejected):
 | Key | Purpose |
 |---|---|
 | `x-apicontext-transforms` | `{key: {name, args}}` — allowlisted transforms (`src/arazzo/transforms/registry.ts`): `count`, `inventorySummary`, `normalizePerformanceGroups`, `buildRegionalEvidence`, `planMonitoringConfiguration`, `summarizeRunOutcome`, `findResources`. No code in YAML. |
-| `x-apicontext-derived-inputs` | `{key: {name, args}}` — allowlisted derivations (`src/arazzo/derived/registry.ts`) run after input validation and before any step, using the execution clock; results are `$derived.<key>`. Today: `timeWindow` (from/to **or** `lastMinutes`, optional `defaultLastMinutes`) so agents never do date arithmetic. Args may reference `$inputs` only. |
+| `x-apicontext-derived-inputs` | `{key: {name, args}}` — allowlisted derivations (`src/arazzo/derived/registry.ts`) run after input validation and before any step, using the execution clock; results are `$derived.<key>`. Today: `timeWindow` (from/to **or** `lastMinutes`, optional `defaultLastMinutes`) so agents never do date arithmetic; with optional `interval`, `groupBy`, `defaultGroupBy` and `locations` it also refuses, before any request, a grouping by `interval` without an `interval` and a bucketed query that it counts as over 80 rows, and returns `groupBy` when `defaultGroupBy` is declared. Args may reference `$inputs` only. |
 | `x-apicontext-pagination` (step) | `{itemsPointer, nextCursorPointer, morePointer?, cursorParameter, maxPages, maxItems}` — GET only; pages are merged so step outputs see every item; repeated cursors, malformed or failed pages, and exceeded caps fail the run. |
 | `x-apicontext-lineage` | `{name: expr}` → `lineage.sourceIds` |
 | `x-apicontext-summary` | `{$…}` template for `summary` |

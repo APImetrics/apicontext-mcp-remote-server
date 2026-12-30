@@ -7,6 +7,7 @@ import { registerWorkflowTools } from "../src/mcp/workflowTools";
 import { registerDiscoveryTools } from "../src/mcp/discoveryTools";
 import { registerApplyTools } from "../src/mcp/applyTools";
 import type { OperationInvoker, OperationRequest } from "../src/arazzo/types";
+import { TransportError } from "../src/arazzo/errors";
 
 /**
  * Drives the real MCP SDK over an in-memory transport so tool descriptions,
@@ -449,5 +450,221 @@ describe("MCP surface", () => {
     });
     const text = JSON.stringify(res);
     for (const secret of ["SUPERSECRET", "SECRETCOOKIE", "4111111111111111", "customer data"]) expect(text).not.toContain(secret);
+  });
+});
+
+describe("performance timelines", () => {
+  // Long ids, as the API issues them, so the text limit is tested at a realistic width.
+  const MONITOR_ID = `monitor-${"x".repeat(64)}`;
+  const LOCATION_ID = "example-cloud-region-north-1-api";
+  const THIRTY_DAYS = { from: "2026-03-01T00:00:00Z", to: "2026-03-31T00:00:00Z" };
+  const THREE_DAYS = { from: "2026-03-01T00:00:00Z", to: "2026-03-04T00:00:00Z" };
+  const day = (n: number) => new Date(Date.UTC(2026, 2, 1 + n)).toISOString();
+  const metric = { sample_count: 96, mean: 1200.5, p50: 1100.4, p90: 2000, p95: 2500, p99: 3000 };
+  const metrics = Object.fromEntries(["total", "dns", "connect", "tls", "ttfb", "response"].map((m) => [m, metric]));
+  const bucket = (n: number, key: Record<string, string> = {}) => ({
+    key: { interval_start: day(n), ...key },
+    sample_count: 96,
+    pass_count: 95,
+    metrics,
+  });
+
+  const api = (results: unknown[], calls: OperationRequest[] = []): OperationInvoker => ({
+    invoke: async (req) => {
+      if (req.operationId === "get-monitor") return fakeApi().invoke(req);
+      calls.push(req);
+      return { status: 200, body: { results, meta: {} } };
+    },
+  });
+  async function call(name: string, args: Record<string, unknown>, results: unknown[] = []) {
+    const calls: OperationRequest[] = [];
+    const client = await connect("proj", api(results, calls));
+    const result = await client.callTool({ name, arguments: args });
+    const text = (result.content as { text: string }[])[0].text;
+    return { result, text, calls, data: (result.structuredContent as any)?.data };
+  }
+  const health = (args: Record<string, unknown>, results?: unknown[]) => call("monitor_health", { monitorId: "m1", ...args }, results);
+
+  it("asks for connect and TLS, and sends no interval or grouping unless given", async () => {
+    const mh = await health(WINDOW);
+    expect(mh.calls[0].body).toEqual({
+      from: "2026-09-23T00:00:00.000Z",
+      to: "2026-09-24T00:00:00.000Z",
+      metrics: ["total", "dns", "connect", "tls", "ttfb", "response"],
+    });
+    const overview = await call("api_performance_overview", WINDOW);
+    expect((overview.calls[0].body as any).group_by).toEqual(["monitor", "location"]);
+    expect(overview.calls[0].body).not.toHaveProperty("interval");
+  });
+
+  it("returns a row per day over 30 days, every one of them in the text", async () => {
+    const { result, text, calls, data } = await health(
+      { ...THIRTY_DAYS, interval: "P1D" },
+      Array.from({ length: 30 }, (_, n) => bucket(n)),
+    );
+    expect(result.isError).toBeFalsy();
+    expect(calls[0].body).toMatchObject({ interval: "P1D" });
+    expect(data.performanceRows).toHaveLength(30);
+    expect(data.performanceRows[29]).toMatchObject({ groupKey: { intervalStart: day(29) }, availability: 0.9896 });
+    expect(text).toContain(`${day(0)} 96 0.9896 1100 1100 1100 1100 1100 1100`);
+    expect(text).toContain(day(29));
+    expect(text).not.toContain("truncated");
+  });
+
+  it("keeps the largest allowed result within the text limit", async () => {
+    const rows = Array.from({ length: 80 }, (_, n) =>
+      bucket(Math.floor(n / 2), { monitor_id: MONITOR_ID, location_id: n % 2 ? LOCATION_ID : `${LOCATION_ID}-b` }),
+    );
+    const { text, data } = await call("api_performance_overview", { ...THIRTY_DAYS, interval: "P1D" }, rows);
+    expect(text).not.toContain("failed");
+    expect(data.rows).toHaveLength(80);
+    expect(text).toContain(`monitorId=${MONITOR_ID} on every row.`);
+    expect(text).toContain(day(39));
+    expect(text).not.toContain("truncated");
+  });
+
+  it("keeps the limit when the ids differ from row to row", async () => {
+    const rows = Array.from({ length: 80 }, (_, n) =>
+      bucket(Math.floor(n / 8), { monitor_id: `${MONITOR_ID}-${n % 4}`, location_id: n % 8 < 4 ? LOCATION_ID : `${LOCATION_ID}-b` }),
+    );
+    const { text, data } = await call("api_performance_overview", { ...THIRTY_DAYS, interval: "P1D" }, rows);
+    expect(data.rows).toHaveLength(80);
+    expect(text).toContain(day(9));
+    expect(text).not.toContain("truncated");
+  });
+
+  it("prints a long split by location one line per row", async () => {
+    const rows = Array.from({ length: 30 }, (_, n) => ({
+      key: { location_id: `${LOCATION_ID}-${String(n).padStart(2, "0")}` },
+      sample_count: 96,
+      pass_count: 95,
+      metrics,
+    }));
+    const { text, data } = await health({ ...THREE_DAYS, group_by: ["location"] }, rows);
+    expect(data.performanceRows).toHaveLength(30);
+    expect(text).toContain("Columns: locationId samples availability total");
+    expect(text).toContain(`\n${LOCATION_ID}-29 96 0.9896 1100`);
+    expect(text).not.toContain("Timeline");
+    expect(text).not.toContain("truncated");
+  });
+
+  it("passes each grouping through", async () => {
+    const byLocation = await health({ ...THREE_DAYS, interval: "P1D", group_by: ["interval", "location"] }, [
+      bucket(0, { location_id: "a" }),
+      bucket(0, { location_id: "b" }),
+    ]);
+    expect(byLocation.calls[0].body).toMatchObject({ interval: "P1D", group_by: ["interval", "location"] });
+    expect(byLocation.data.performanceRows.map((r: any) => r.groupKey)).toEqual([
+      { locationId: "a", intervalStart: day(0) },
+      { locationId: "b", intervalStart: day(0) },
+    ]);
+    const project = await call("api_performance_overview", { ...THREE_DAYS, interval: "P1D", group_by: ["interval"] });
+    expect(project.calls[0].body).toMatchObject({ interval: "P1D", group_by: ["interval"] });
+    const locations = await call("api_performance_overview", { ...THREE_DAYS, group_by: ["location"] });
+    expect(locations.calls[0].body).toMatchObject({ group_by: ["location"] });
+  });
+
+  it.each([
+    ["monitor_health", { monitorId: "m1", ...THIRTY_DAYS, interval: "PT1H" }, "interval allowed for this window and grouping is PT12H"],
+    // Four days of 40 locations: the named locations count toward the limit.
+    [
+      "api_performance_overview",
+      { ...THREE_DAYS, interval: "P1D", locationIds: Array.from({ length: 40 }, (_, n) => `l${n}`) },
+      "interval allowed for this window and grouping is P7D",
+    ],
+    ["monitor_health", { monitorId: "m1", ...THREE_DAYS, group_by: ["interval"] }, 'group_by "interval" needs an interval'],
+    ["monitor_health", { monitorId: "m1", ...THREE_DAYS, interval: "1 day" }, "P1D"],
+  ])("refuses %s before any request: %j", async (name, args, message) => {
+    const { result, text, calls } = await call(name, args);
+    expect(result.isError).toBe(true);
+    expect(text).toContain(message);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("says an interval can still be too small only when the groups are not all counted", async () => {
+    const unknown = await call("api_performance_overview", { ...THIRTY_DAYS, interval: "PT1H" });
+    expect(unknown.text).toContain("is PT12H. Monitors and locations are only known after the query");
+    const exact = await health({ ...THIRTY_DAYS, interval: "PT1H" });
+    expect(exact.text).toContain("is PT12H.");
+    expect(exact.text).not.toContain("only known after the query");
+  });
+
+  it("refuses more rows than the limit once the groups are known", async () => {
+    const rows = Array.from({ length: 90 }, (_, n) => bucket(n % 30, { monitor_id: `m${Math.floor(n / 30)}` }));
+    const { result, text } = await call("api_performance_overview", { ...THIRTY_DAYS, interval: "P1D" }, rows);
+    expect(result.isError).toBe(true);
+    expect(text).toContain("Too many rows: 90");
+    expect(text).toContain("Too many rows: 90 (one per time bucket and group)");
+    expect(text).toContain("An interval of P7D or larger fits");
+    expect(text).not.toContain(day(0));
+  });
+
+  it("says how to get under the limit when no interval can, or the response is too large", async () => {
+    const rows = Array.from({ length: 90 }, (_, n) => bucket(0, { monitor_id: `m${n}` }));
+    const none = await call("api_performance_overview", { ...THREE_DAYS, interval: "P1D" }, rows);
+    expect(none.text).toContain("No interval fits this window and grouping: omit interval");
+
+    const client = await connect("proj", {
+      invoke: async () => {
+        throw new TransportError("RESPONSE_TOO_LARGE", "response too large");
+      },
+    });
+    const large = await client.callTool({ name: "api_performance_overview", arguments: { ...THREE_DAYS, interval: "P1D" } });
+    expect((large.content as { text: string }[])[0].text).toContain('fewer groups (group_by ["interval"] splits by time only) makes the response smaller.');
+  });
+
+  it("keeps the location column when the first row has no location", async () => {
+    const { text } = await health({ ...THREE_DAYS, interval: "P1D", group_by: ["location"] }, [bucket(0), bucket(0, { location_id: "a" })]);
+    expect(text).toContain("Columns: start locationId samples");
+    expect(text).toContain(`${day(0)} - 96`);
+    expect(text).toContain(`${day(0)} a 96`);
+  });
+
+  it("prints a long location split one line per row when the first row has no location", async () => {
+    const rows = Array.from({ length: 30 }, (_, n) => ({
+      key: n ? { location_id: `${LOCATION_ID}-${String(n).padStart(2, "0")}` } : {},
+      sample_count: 96,
+      pass_count: 95,
+      metrics,
+    }));
+    const { text } = await health({ ...THREE_DAYS, group_by: ["location"] }, rows);
+    expect(text).toContain("Columns: locationId samples availability total");
+    expect(text).toContain("\n- 96 0.9896 1100");
+    expect(text).toContain(`\n${LOCATION_ID}-29 96 0.9896 1100`);
+    expect(text).not.toContain("on every row");
+    expect(text).not.toContain("truncated");
+  });
+
+  it("gives no timeline advice when the monitor read is what was too large", async () => {
+    const client = await connect("proj", {
+      invoke: async () => {
+        throw new TransportError("RESPONSE_TOO_LARGE", "response too large");
+      },
+    });
+    const result = await client.callTool({ name: "monitor_health", arguments: { monitorId: "m1", ...THREE_DAYS, interval: "P1D" } });
+    const text = (result.content as { text: string }[])[0].text;
+    expect(text).toContain("RESPONSE_TOO_LARGE at step getMonitor");
+    expect(text).not.toContain("omit interval");
+  });
+
+  it.each([
+    ["api_performance_overview", {}, "Monitors and locations are"],
+    ["api_performance_overview", { locationIds: ["a"] }, "Monitors are"],
+    ["monitor_health", { monitorId: "m1", group_by: ["location"] }, "Locations are"],
+  ])("names only what %s cannot count before the query: %j", async (name, args, unknown) => {
+    const { text } = await call(name, { ...THIRTY_DAYS, interval: "PT1H", ...args });
+    expect(text).toContain("Too many rows: 720 time buckets, and one call returns at most 80 rows");
+    expect(text).toContain(`is PT12H. ${unknown} only known after the query`);
+  });
+
+  it("says what was multiplied when named locations put a call over the limit", async () => {
+    const { text } = await call("api_performance_overview", { ...THREE_DAYS, interval: "P1D", locationIds: Array.from({ length: 40 }, (_, n) => `l${n}`) });
+    expect(text).toContain("Too many rows: 3 time buckets times 40 locationIds");
+  });
+
+  it("returns no rows for an empty window", async () => {
+    const { result, data } = await health({ ...THREE_DAYS, interval: "P1D" });
+    expect(result.isError).toBeFalsy();
+    expect(data.performanceRows).toEqual([]);
   });
 });

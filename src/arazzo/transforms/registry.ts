@@ -74,6 +74,7 @@ const all: Transform[] = [
     name: "normalizePerformanceGroups",
     description: "Consistent API/browser performance rows with safe availability.",
     requiredArgs: ["results", "kind"],
+    optionalArgs: ["interval", "window"],
     apply: (a) => normalizePerformanceGroups(a),
   },
   {
