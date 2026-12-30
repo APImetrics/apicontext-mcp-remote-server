@@ -166,8 +166,18 @@ export async function executeWorkflow(
 
       if (ok && current.pagination) {
         const step = current;
-        res = await paginate(step, step.pagination!, req, res, (pageReq, page) => send(step, pageReq, attempt, page));
+        let truncated = false;
+        res = await paginate(step, step.pagination!, req, res, (pageReq, page) => send(step, pageReq, attempt, page), () => {
+          partial = true;
+          truncated = true;
+          warnings.push({ code: "PAGINATION_TRUNCATED", stepId: step.stepId,
+            message: `Step "${step.stepId}" stopped at its pagination limit, so its list may be incomplete.` });
+        });
         scope.response = { statusCode: res.status, body: res.body };
+        // Lets the step's outputs say whether this result was cut off, including when it was not.
+        if (step.pagination!.allowTruncation) {
+          (res.body as Record<string, unknown>).paginationTruncated = truncated;
+        }
       }
 
       if (ok) {
@@ -276,7 +286,9 @@ export async function executeWorkflow(
  * Follow cursor pages after a successful first page. Returns a merged response
  * whose items array (at itemsPointer) holds every page's items; the other
  * fields come from the last page. Fails closed on repeated cursors, malformed
- * pages, failed pages, and exceeded page/item caps.
+ * pages, failed pages, and exceeded page/item caps. A spec with
+ * `allowTruncation` instead stops at a cap, keeps the first items read and
+ * calls `onTruncated`.
  */
 async function paginate(
   step: ManifestStep,
@@ -284,6 +296,7 @@ async function paginate(
   firstReq: Omit<OperationRequest, "signal">,
   firstRes: OperationResponse,
   fetchPage: (req: Omit<OperationRequest, "signal">, page: number) => Promise<OperationResponse>,
+  onTruncated: () => void,
 ): Promise<OperationResponse> {
   const fail = (message: string, status?: number, body?: unknown): never => {
     throw new WorkflowError("PAGINATION_FAILED", `Step "${step.stepId}": ${message}`, {
@@ -310,19 +323,27 @@ async function paginate(
   const seen = new Set<string>();
   let page = 1;
 
-  while (cursor !== undefined) {
+  while (cursor !== undefined && all.length <= spec.maxItems) {
     if (seen.has(cursor)) fail(`cursor repeated on page ${page + 1}`);
     seen.add(cursor);
-    if (page >= spec.maxPages) fail(`more than ${spec.maxPages} pages`);
+    if (page >= spec.maxPages) {
+      if (!spec.allowTruncation) fail(`more than ${spec.maxPages} pages`);
+      onTruncated();
+      break;
+    }
     page++;
     last = await fetchPage({ ...firstReq, query: { ...firstReq.query, [spec.cursorParameter]: cursor } }, page);
     if (last.status < 200 || last.status >= 300) fail(`page ${page} returned HTTP ${last.status}`, last.status, last.body);
     const next = readPage(last.body, page);
     all = all.concat(next.items);
-    if (all.length > spec.maxItems) fail(`more than ${spec.maxItems} items`);
     cursor = next.cursor;
+    if (all.length > spec.maxItems && !spec.allowTruncation) fail(`more than ${spec.maxItems} items`);
   }
-  if (all.length > spec.maxItems) fail(`more than ${spec.maxItems} items`);
+  if (all.length > spec.maxItems) {
+    if (!spec.allowTruncation) fail(`more than ${spec.maxItems} items`);
+    all = all.slice(0, spec.maxItems);
+    onTruncated();
+  }
 
   return { status: last.status, body: setPointer(last.body, spec.itemsPointer, all) };
 }

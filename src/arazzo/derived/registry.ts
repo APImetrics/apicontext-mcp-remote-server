@@ -29,10 +29,10 @@ const MAX_WINDOW_MINUTES = 31 * 24 * 60;
  */
 const timeWindow: Derivation = {
   name: "timeWindow",
-  description: "UTC window from from/to or lastMinutes.",
+  description: "UTC window from from/to or lastMinutes. With includeWarnings, also where a warnings list starts.",
   requiredArgs: [],
-  optionalArgs: ["from", "to", "lastMinutes", "defaultLastMinutes"],
-  derive({ from, to, lastMinutes, defaultLastMinutes }, { now }) {
+  optionalArgs: ["from", "to", "lastMinutes", "defaultLastMinutes", "includeWarnings"],
+  derive({ from, to, lastMinutes, defaultLastMinutes, includeWarnings }, { now }) {
     const hasAbsolute = from !== undefined || to !== undefined;
     if (hasAbsolute && lastMinutes !== undefined) {
       throw new DerivationInputError("Give either lastMinutes or both from and to, not both.");
@@ -69,6 +69,8 @@ const timeWindow: Derivation = {
       from: start.toISOString(),
       to: end.toISOString(),
       minutes: Math.round((end.getTime() - start.getTime()) / 60_000),
+      // The start is inclusive and the end exclusive, so starting at the end asks for nothing.
+      ...(includeWarnings === undefined ? {} : { warningsFrom: (includeWarnings === false ? end : start).toISOString() }),
     };
   },
 };

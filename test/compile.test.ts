@@ -239,6 +239,7 @@ describe("compile — recursive input schemas and pagination", () => {
     ["on a POST operation", wf(GOOD_STEP.replace("get-monitor", "query-api-monitor-performance") + `        requestBody: { payload: { from: a, to: b } }\n        x-apicontext-pagination: ${GOOD_PAG}\n`), /only allowed on GET operations/],
     ["with an undeclared cursor parameter", LIST(GOOD_PAG.replace("cursorParameter: cursor", "cursorParameter: page")), /has no query parameter "page"/],
     ["when the step binds the cursor itself", LIST(GOOD_PAG, "        parameters: [{ name: cursor, in: query, value: x }]\n"), /must not bind "cursor"/],
+    ["with a non-boolean allowTruncation", LIST(GOOD_PAG.replace("maxItems: 100", "maxItems: 100, allowTruncation: yes please")), /allowTruncation must be a boolean/],
     ["above the page ceiling", LIST(GOOD_PAG.replace("maxPages: 5", "maxPages: 500")), /maxPages must be an integer from 1 to 50/],
     ["with a bad pointer", LIST(GOOD_PAG.replace("itemsPointer: /data", "itemsPointer: data")), /itemsPointer must be a JSON pointer/],
   ])("rejects pagination %s", (_n, yaml, expected) => {

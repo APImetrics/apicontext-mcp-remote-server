@@ -89,8 +89,9 @@ Every workflow tool returns this as `structuredContent` (also its `outputSchema`
 }
 ```
 
-`partial` means a step failed but its `onFailure` action (`end` or `goto`)
-handled the failure. Error codes: `PROJECT_NOT_SELECTED`, `INVALID_INPUT`,
+`partial` means either a step failed and its `onFailure` action (`end` or `goto`)
+handled the failure, or a step with `allowTruncation` reached a pagination limit
+(warning `PAGINATION_TRUNCATED`). Error codes: `PROJECT_NOT_SELECTED`, `INVALID_INPUT`,
 `UNRESOLVED_EXPRESSION`, `STEP_FAILED`, `RETRY_LIMIT`, `STEP_LIMIT`, `TIMEOUT`,
 `RESPONSE_TOO_LARGE`, `TRANSFORM_FAILED`, `PAGINATION_FAILED`, `REQUEST_LIMIT`,
 `UPSTREAM_ERROR`, `INTERNAL_ERROR`.
@@ -150,7 +151,7 @@ APIContext extensions (anything else starting with `x-` is rejected):
 |---|---|
 | `x-apicontext-transforms` | `{key: {name, args}}` — allowlisted transforms (`src/arazzo/transforms/registry.ts`): `count`, `inventorySummary`, `normalizePerformanceGroups`, `buildRegionalEvidence`, `planMonitoringConfiguration`, `summarizeRunOutcome`, `findResources`. No code in YAML. |
 | `x-apicontext-derived-inputs` | `{key: {name, args}}` — allowlisted derivations (`src/arazzo/derived/registry.ts`) run after input validation and before any step, using the execution clock; results are `$derived.<key>`. Today: `timeWindow` (from/to **or** `lastMinutes`, optional `defaultLastMinutes`) so agents never do date arithmetic. Args may reference `$inputs` only. |
-| `x-apicontext-pagination` (step) | `{itemsPointer, nextCursorPointer, morePointer?, cursorParameter, maxPages, maxItems}` — GET only; pages are merged so step outputs see every item; repeated cursors, malformed or failed pages, and exceeded caps fail the run. |
+| `x-apicontext-pagination` (step) | `{itemsPointer, nextCursorPointer, morePointer?, cursorParameter, maxPages, maxItems, allowTruncation?}` — GET only; pages are merged so step outputs see every item; repeated cursors, malformed or failed pages, and exceeded caps fail the run. With `allowTruncation: true` an exceeded cap instead keeps what was read, marks the run `partial` with a `PAGINATION_TRUNCATED` warning, and adds `paginationTruncated` to the response body for the step's outputs. |
 | `x-apicontext-lineage` | `{name: expr}` → `lineage.sourceIds` |
 | `x-apicontext-summary` | `{$…}` template for `summary` |
 | `x-apicontext-limits` | override limits within the ceilings |

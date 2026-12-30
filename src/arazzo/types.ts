@@ -86,6 +86,7 @@ export interface PaginationSpec {
   cursorParameter: string;
   maxPages: number;
   maxItems: number;
+  allowTruncation?: boolean;
 }
 
 export interface ManifestStep {
