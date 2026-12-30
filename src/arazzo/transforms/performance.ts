@@ -1,3 +1,4 @@
+import { rowLimitProblem } from "../buckets";
 import { TransformInputError } from "./errors";
 
 export const API_METRICS = ["total", "dns", "connect", "tls", "ttfb", "response"] as const;
@@ -29,7 +30,8 @@ export interface PerformanceRow {
 /**
  * Normalize `query-api-performance` / `query-browser-performance` results into
  * consistent rows. Unknown metrics are dropped, missing values become null,
- * and availability is never computed from zero samples.
+ * and availability is never computed from zero samples. With an `interval`,
+ * more rows than one response can show are refused, never cut.
  */
 export function normalizePerformanceGroups(args: Record<string, unknown>): PerformanceRow[] {
   const { results, kind } = args;
@@ -67,6 +69,12 @@ export function normalizePerformanceGroups(args: Record<string, unknown>): Perfo
       metrics,
     };
   });
+
+  if (args.interval !== undefined) {
+    const groups = new Set(rows.map((r) => `${r.groupKey.monitorId ?? ""}|${r.groupKey.locationId ?? ""}`)).size;
+    const problem = rowLimitProblem(rows.length, groups, args.window as { from: string; to: string });
+    if (problem) throw new TransformInputError(problem);
+  }
 
   return rows.sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
 }

@@ -14,9 +14,15 @@ workflows:
       For API monitors only (browser and MCP monitors are not supported by this
       tool). Fetch the API monitor's configuration and its aggregated performance
       (mean, p50, p90, p95, p99 per metric, with pass counts) for a time window
-      in the selected project. Use for questions like "how healthy has monitor X
-      been over the last day?". Give a window as lastMinutes (e.g. 60) or as
-      from/to UTC ISO 8601 timestamps. Requires select_project first.
+      in the selected project: total, DNS, connect, TLS, TTFB and response times.
+      Use for questions like "how healthy has monitor X been over the last
+      day?". Give a window as lastMinutes (e.g. 60) or as from/to UTC ISO 8601
+      timestamps. Set interval (e.g. P1D) for a timeline with availability per
+      time bucket. Buckets start on UTC boundaries (days at 00:00 UTC), so a first or last bucket
+      that the window only partly covers holds only the runs inside the window: give from/to at 00:00 UTC for one P1D
+      row per day. A bucket with no runs has no row. With interval, a call returns at most 80 rows (one per time bucket
+      and group); more is refused. The text of a timeline, or of a long split by location alone, shows p50 only; the
+      other measures are in the structured content. Requires select_project first.
     inputs:
       type: object
       additionalProperties: false
@@ -38,6 +44,16 @@ workflows:
           minimum: 1
           maximum: 44640
           description: "Relative window ending now, in minutes (e.g. 60 for the last hour). Alternative to from/to."
+        interval:
+          type: string
+          enum: [PT1M, PT5M, PT15M, PT30M, PT1H, PT3H, PT6H, PT12H, P1D, P7D]
+          description: "Bucket size for a timeline (ISO 8601 duration, e.g. PT1H or P1D). P7D buckets start on Thursdays, 00:00 UTC. Omit for totals over the whole window, without time buckets."
+        group_by:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { type: string, enum: [interval, location] }
+          description: 'Split the rows by location and/or time bucket. The value "interval" needs the interval input; that input buckets the rows by time whether or not group_by names it.'
     steps:
       - stepId: getMonitor
         description: Read the monitor record.
@@ -63,6 +79,9 @@ workflows:
           payload:
             from: $derived.window.from
             to: $derived.window.to
+            metrics: [total, dns, connect, tls, ttfb, response]
+            interval: $inputs.interval
+            group_by: $inputs.group_by
         successCriteria:
           - condition: $statusCode == 200
         outputs:
@@ -87,6 +106,8 @@ workflows:
         args:
           results: $steps.getPerformance.outputs.results
           kind: api
+          interval: $inputs.interval
+          window: $derived.window
 
     x-apicontext-derived-inputs:
       window:
@@ -95,6 +116,8 @@ workflows:
           from: $inputs.from
           to: $inputs.to
           lastMinutes: $inputs.lastMinutes
+          interval: $inputs.interval
+          groupBy: $inputs.group_by
 
     x-apicontext-lineage:
       monitorId: $inputs.monitorId
