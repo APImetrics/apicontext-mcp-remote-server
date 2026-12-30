@@ -355,7 +355,7 @@ describe("executeWorkflow", () => {
       maxPages: 5,
       maxItems: 100,
     };
-    const paged = (over: Partial<typeof PAG> = {}) =>
+    const paged = (over: Partial<typeof PAG> & { allowTruncation?: boolean } = {}) =>
       workflow({
         steps: [
           step({
@@ -416,6 +416,54 @@ describe("executeWorkflow", () => {
       const { inv } = invoker((req) => ok(pages[req.query.cursor ?? ""]));
       expect((await run(paged({ maxPages: 2 }), {}, inv, context().ctx)).error?.message).toMatch(/more than 2 pages/);
       expect((await run(paged({ maxItems: 3 }), {}, inv, context().ctx)).error?.message).toMatch(/more than 3 items/);
+    });
+
+    describe("with allowTruncation", () => {
+      const truncating = (over: Record<string, unknown> = {}) => {
+        const wf = paged({ allowTruncation: true, ...over });
+        wf.steps[0].outputs.truncated = "$response.body#/paginationTruncated";
+        wf.outputs.truncated = "$steps.list.outputs.truncated";
+        return wf;
+      };
+      const fetchAll = async (over: Record<string, unknown> = {}) => {
+        const { inv, calls } = invoker((req) => ok(pages[req.query.cursor ?? ""]));
+        return { env: await run(truncating(over), {}, inv, context().ctx), calls };
+      };
+
+      it.each([
+        ["the page limit", { maxPages: 2 }, [1, 2, 3, 4], 2],
+        ["the item limit", { maxItems: 3 }, [1, 2, 3], 2],
+        ["the item limit on the last page", { maxItems: 4 }, [1, 2, 3, 4], 3],
+        ["the item limit on the first page", { maxItems: 1, maxPages: 1 }, [1], 1],
+        ["the item limit before the page limit", { maxItems: 3, maxPages: 2 }, [1, 2, 3], 2],
+      ])("keeps what was read over %s", async (_name, over, items, requests) => {
+        const { env, calls } = await fetchAll(over);
+        expect(env.status).toBe("partial");
+        expect(env.data).toMatchObject({ items, truncated: true });
+        expect(env.warnings).toEqual([expect.objectContaining({ code: "PAGINATION_TRUNCATED", stepId: "list" })]);
+        expect(calls).toHaveLength(requests);
+      });
+
+      it("is complete exactly at the limits and under them", async () => {
+        for (const over of [{ maxPages: 3, maxItems: 5 }, {}]) {
+          const { env } = await fetchAll(over);
+          expect(env.status).toBe("ok");
+          expect(env.data).toMatchObject({ items: [1, 2, 3, 4, 5], truncated: false });
+          expect(env.warnings).toEqual([]);
+        }
+      });
+
+      it("says a single page was not cut off", async () => {
+        const { inv } = invoker(() => ok({ data: [1], meta: { next_cursor: null, more: false, project_id: "p" } }));
+        const env = await run(truncating(), {}, inv, context().ctx);
+        expect(env.data).toMatchObject({ items: [1], truncated: false });
+      });
+
+      it("still fails on an API error on a later page", async () => {
+        const { inv } = invoker((req) => (req.query.cursor === "c3" ? { status: 500, body: {} } : ok(pages[req.query.cursor ?? ""])));
+        const env = await run(truncating(), {}, inv, context().ctx);
+        expect(env.error).toMatchObject({ code: "PAGINATION_FAILED", httpStatus: 500 });
+      });
     });
 
     it("counts every page against maxRequests", async () => {

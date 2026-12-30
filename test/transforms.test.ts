@@ -232,6 +232,58 @@ describe("summarizeFailures", () => {
   });
 });
 
+describe("summarizeFailures coverage and location cap", () => {
+  const window = { from: "2026-10-01T00:00:00.000Z", to: "2026-10-09T00:00:00.000Z" };
+  const at = (start_time: string | undefined, location_id = "l1") => ({ meta: { call_id: "a", location_id, start_time } });
+
+  it("reports the oldest start time read when cut off", () => {
+    const failures = [at("2026-10-08T00:00:00.500Z"), at("2026-10-08T00:00:00Z"), at("2026-10-08T00:00:00Z")];
+    const r = summarizeFailures({ failures, warnings: [], window, failuresTruncated: true });
+    expect(r.coverage).toEqual({
+      complete: false,
+      fail: { complete: false, resultsRead: 3, from: "2026-10-08T00:00:00Z", to: window.to },
+      warning: { complete: true, resultsRead: 0, from: window.from, to: window.to },
+    });
+    expect(r.truncated).toBe(true);
+    expect(r.totals).toMatchObject({ fail: 3, partial: true });
+    expect(r.note).toMatch(/^PARTIAL: .*lower bounds, not totals.*oldest start time read/);
+  });
+
+  it.each([
+    ["out of order", [at("2026-10-07T00:00:00Z"), at("2026-10-08T00:00:00Z")]],
+    ["without a start time", [at("2026-10-08T00:00:00Z"), at(undefined)]],
+  ])("does not claim a covered range for results %s", (_name, warnings) => {
+    const r = summarizeFailures({ failures: [], warnings, window, warningsTruncated: true });
+    expect(r.coverage.warning).toMatchObject({ complete: false, from: null, to: null });
+    expect(r.note).toMatch(/time range covered is unknown for WARNING results\./);
+  });
+
+  it("names only the category whose covered range is unknown", () => {
+    const r = summarizeFailures({
+      failures: [at("2026-10-08T00:00:00Z")], warnings: [at(undefined)], window,
+      failuresTruncated: true, warningsTruncated: true,
+    });
+    expect(r.coverage.fail).toMatchObject({ from: "2026-10-08T00:00:00Z" });
+    expect(r.note).toMatch(/reading of FAIL and WARNING results stopped/);
+    expect(r.note).toMatch(/time range covered is unknown for WARNING results\./);
+  });
+
+  it("ignores a cut-off in warnings that are left out", () => {
+    const r = summarizeFailures({ failures: [], warnings: [], window, includeWarnings: false, warningsTruncated: true });
+    expect(r.coverage).toEqual({ complete: true, fail: { complete: true, resultsRead: 0, from: window.from, to: window.to } });
+    expect(r.truncated).toBe(false);
+  });
+
+  it("lists the 10 locations with the most results, ties by id, and counts the rest", () => {
+    const ids = Array.from({ length: 13 }, (_, i) => `loc-${String(12 - i).padStart(2, "0")}`);
+    const failures = [...ids, "loc-12"].map((id) => at("2026-10-08T00:00:00Z", id));
+    const r = summarizeFailures({ failures, warnings: [], window });
+    expect(r.monitors[0].locations.map((l) => l.locationId)).toEqual(["loc-12", ...ids.slice(4).reverse()]);
+    expect(r.monitors[0].otherLocations).toBe(3);
+    expect(r.totals.locationsAffected).toBe(13);
+  });
+});
+
 describe("summarizeResultDetail", () => {
   it("bounds and redacts messages", () => {
     const long = "x".repeat(500);

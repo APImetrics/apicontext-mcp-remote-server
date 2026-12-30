@@ -106,7 +106,7 @@ const all: Transform[] = [
     name: "summarizeFailures",
     description: "Group FAIL/WARNING results by monitor with counts, locations, HTTP codes and samples.",
     requiredArgs: ["failures", "warnings"],
-    optionalArgs: ["includeWarnings", "limit", "window"],
+    optionalArgs: ["includeWarnings", "limit", "window", "failuresTruncated", "warningsTruncated"],
     apply: (a) => summarizeFailures(a),
   },
   {

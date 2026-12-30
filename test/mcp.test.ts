@@ -433,6 +433,75 @@ describe("MCP surface", () => {
     expect((noWarn.structuredContent as any).data.failures.totals.warning).toBe(0);
   });
 
+  // Full pages of 100 that always say "more" until the total is served, as the API does.
+  const failureApi = (total: number): OperationInvoker => {
+    const base = fakeApi();
+    return { invoke: async (req) => {
+      if (req.operationId !== "list-results" || req.query.result_category !== "FAIL") return base.invoke(req);
+      const offset = Number(req.query.cursor ?? 0);
+      const results = Array.from({ length: Math.min(100, total - offset) }, (_, i) => ({
+        id: `r${offset + i}`,
+        meta: { call_id: "m1", location_id: "fr-api-1", start_time: new Date(Date.parse(WINDOW.to) - (offset + i + 1) * 1000).toISOString() },
+      }));
+      const more = results.length === 100;
+      return { status: 200, body: { results, meta: { project_id: "p1", next_cursor: more ? String(offset + 100) : null, more } } };
+    } };
+  };
+
+  it.each([
+    [999, true, 999],
+    [1000, true, 1000],
+    [1001, false, 1000],
+    [2500, false, 1000],
+  ])("recent_failures with %i failures says whether it read them all", async (total, complete, read) => {
+    const client = await connect("p1", failureApi(total));
+    const res = await client.callTool({ name: "recent_failures", arguments: { ...WINDOW } });
+    const env = res.structuredContent as any;
+    expect(res.isError, JSON.stringify(env.error)).toBeFalsy();
+    expect(env.status).toBe(complete ? "ok" : "partial");
+    expect(env.data.failures.coverage.complete).toBe(complete);
+    expect(env.data.failures.truncated).toBe(!complete);
+    expect(env.data.failures.totals.fail).toBe(read);
+    if (!complete) {
+      expect(env.data.failures.coverage.fail.from).toBe(new Date(Date.parse(WINDOW.to) - 1000 * 1000).toISOString());
+    }
+  });
+
+  it("recent_failures without warnings is complete when only the warnings exceed the limit", async () => {
+    const base = fakeApi();
+    const calls: OperationRequest[] = [];
+    // 5 failures and 1,500 warnings, served only inside the requested window (start inclusive, end exclusive).
+    const client = await connect("p1", { invoke: async (req) => {
+      if (req.operationId !== "list-results") return base.invoke(req);
+      calls.push(req);
+      const total = req.query.result_category === "FAIL" ? 5 : 1500;
+      const inWindow = Date.parse(req.query.from!) < Date.parse(req.query.time!) ? total : 0;
+      const offset = Number(req.query.cursor ?? 0);
+      const results = Array.from({ length: Math.min(100, inWindow - offset) }, (_, i) => ({
+        id: `r${offset + i}`,
+        meta: { call_id: "m1", location_id: "fr-api-1", start_time: new Date(Date.parse(WINDOW.to) - (offset + i + 1) * 1000).toISOString() },
+      }));
+      const more = results.length === 100;
+      return { status: 200, body: { results, meta: { project_id: "p1", next_cursor: more ? String(offset + 100) : null, more } } };
+    } });
+
+    const res = await client.callTool({ name: "recent_failures", arguments: { ...WINDOW, includeWarnings: false } });
+    const env = res.structuredContent as any;
+    expect(res.isError, JSON.stringify(env.error)).toBeFalsy();
+    expect(env.status).toBe("ok");
+    expect(env.warnings).toEqual([]);
+    expect(env.data.failures).toMatchObject({ truncated: false, coverage: { complete: true }, totals: { fail: 5, warning: 0 } });
+    expect(env.data.failures.window).not.toHaveProperty("warningsFrom");
+    expect(calls.filter((c) => c.query.result_category === "WARNING")).toHaveLength(1);
+
+    const withWarnings = (await client.callTool({ name: "recent_failures", arguments: { ...WINDOW } })).structuredContent as any;
+    expect(withWarnings.status).toBe("partial");
+    expect(withWarnings.warnings).toEqual([expect.objectContaining({
+      code: "PAGINATION_TRUNCATED",
+      message: 'Step "listWarnings" stopped at its pagination limit, so its list may be incomplete.',
+    })]);
+  });
+
   it("result_detail returns whitelisted evidence and never leaks bodies, headers or secrets", async () => {
     const client = await connect("p1", fakeApi());
     const res = await client.callTool({ name: "result_detail", arguments: { resultId: "r1" } });
