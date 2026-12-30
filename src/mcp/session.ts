@@ -106,6 +106,7 @@ export class GrantTokenRegistry {
  */
 export class McpSession implements CoreSession {
   readonly server: McpServer;
+  readonly webAppUrl?: string;
   private state: GrantState;
 
   constructor(
@@ -117,6 +118,7 @@ export class McpSession implements CoreSession {
     tokens: TokenHolder,
   ) {
     this.state = { ...grant.state };
+    this.webAppUrl = env.WEB_APP_URL;
     this.server = new McpServer({
       name: "apicontext-mcp",
       version: SERVER_VERSION,

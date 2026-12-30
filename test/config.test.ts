@@ -36,3 +36,22 @@ describe("loadConfig: the origins the server answers on", () => {
     expect(loadConfig({ ...base, MCP_SERVER_HOSTS: "https://mcp.apimetrics.io:8443" }).serverOrigins).toHaveLength(2);
   });
 });
+
+describe("loadConfig: the web app Result links open", () => {
+  it("is the API's origin when WEB_APP_URL is not set or empty", () => {
+    expect(loadConfig({ ...base }).WEB_APP_URL).toBe("https://api.example");
+    expect(loadConfig({ ...base, API_BASE_URL: "https://api.example/", WEB_APP_URL: "" }).WEB_APP_URL).toBe("https://api.example");
+  });
+
+  it("is WEB_APP_URL, with or without a trailing slash", () => {
+    for (const given of ["https://app.example", "https://app.example/"]) {
+      expect(loadConfig({ ...base, WEB_APP_URL: given }).WEB_APP_URL).toBe("https://app.example");
+    }
+  });
+
+  it("refuses anything that is not a bare http(s) origin", () => {
+    for (const bad of ["app.example", "https://app.example/tests", "ftp://app.example", "https://u@app.example", "https://app.example/?x=1"]) {
+      expect(() => loadConfig({ ...base, WEB_APP_URL: bad }), bad).toThrow(/WEB_APP_URL/);
+    }
+  });
+});

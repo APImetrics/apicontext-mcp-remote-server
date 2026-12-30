@@ -55,6 +55,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     AUTH0_AUDIENCE: env.AUTH0_AUDIENCE!,
     API_BASE_URL: env.API_BASE_URL!,
     MCP_SERVER_HOST: canonical,
+    // The web app and the API share a host unless WEB_APP_URL says otherwise.
+    WEB_APP_URL: env.WEB_APP_URL ? originOf(env.WEB_APP_URL, "WEB_APP_URL") : apiOrigin(env.API_BASE_URL!),
     AUTH0_CLIENT_SECRET: env.AUTH0_CLIENT_SECRET!,
     GRANT_ENCRYPTION_KEY: env.GRANT_ENCRYPTION_KEY!,
     serverOrigins,
@@ -75,6 +77,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 export function hostKey(u: URL): string {
   const hostname = u.hostname;
   return u.port === "" || u.port === "80" || u.port === "443" ? hostname : `${hostname}:${u.port}`;
+}
+
+/** The origin of API_BASE_URL, which may carry a path, as the default web app origin. */
+function apiOrigin(value: string): string {
+  let u: URL | undefined;
+  try {
+    u = new URL(value);
+  } catch {
+    u = undefined;
+  }
+  if (!u || (u.protocol !== "https:" && u.protocol !== "http:")) throw new Error(`API_BASE_URL: "${value}" is not an http(s) URL`);
+  return u.origin;
 }
 
 /** An http(s) origin, written as one ("https://host[:port]", a trailing slash allowed); anything more is an error. */

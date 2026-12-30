@@ -1,6 +1,7 @@
 import { redactText } from "../redaction";
 import { TransformInputError } from "./errors";
 import { publicUrl } from "./inventoryExposure";
+import { resultProject, resultUrl, type ResultContext } from "./resultLink";
 
 interface ResultItem {
   id?: string;
@@ -15,11 +16,15 @@ interface ResultItem {
     http_code?: number | string;
     agent_type?: string;
     is_retry?: boolean;
+    project_id?: string;
   };
 }
 
 export interface MonitorFailures {
   callId: string;
+  /** The project its results say they belong to. */
+  projectId?: string;
+  projectName?: string;
   url?: string;
   domain?: string;
   agentType?: string;
@@ -58,7 +63,7 @@ function coverageOf(items: ResultItem[], truncated: boolean, window: { from?: st
  * Group recent FAIL/WARNING results by monitor so an on-call agent can see
  * what is failing, where, and how often — without the raw result list.
  */
-export function summarizeFailures(args: Record<string, unknown>) {
+export function summarizeFailures(args: Record<string, unknown>, ctx: ResultContext = {}) {
   const { failures, warnings, window } = args;
   const includeWarnings = args.includeWarnings !== false;
   const limit = typeof args.limit === "number" ? args.limit : 20;
@@ -77,6 +82,7 @@ export function summarizeFailures(args: Record<string, unknown>) {
     if (!entry) {
       entry = {
         callId,
+        ...resultProject(ctx, m.project_id),
         url: publicUrl(m.url),
         domain: m.domain,
         agentType: m.agent_type,
@@ -94,6 +100,7 @@ export function summarizeFailures(args: Record<string, unknown>) {
       };
       byMonitor.set(callId, entry);
     }
+    if (!entry.projectId) Object.assign(entry, resultProject(ctx, m.project_id));
     if (kind === "fail") {
       entry.failCount++;
       failTotal++;
@@ -133,6 +140,7 @@ export function summarizeFailures(args: Record<string, unknown>) {
       otherLocations: Math.max(0, _locations.size - MAX_LOCATIONS),
       topResult: [..._results.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
       sampleResultIds: rest.sampleResultIds.length ? rest.sampleResultIds : [],
+      sampleResults: rest.sampleResultIds.map((resultId) => ({ resultId, resultUrl: resultUrl(ctx, resultId) })),
     }))
     .sort((a, b) => b.failCount - a.failCount || b.warningCount - a.warningCount || a.callId.localeCompare(b.callId));
 

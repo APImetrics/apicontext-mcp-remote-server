@@ -41,6 +41,9 @@ export interface ExecutionContext {
   executionId: string;
   /** Project resolved by the session layer; undefined if none selected. */
   projectId?: string;
+  /** Its name, and the web app's origin: what result transforms need to link to a Result. */
+  projectName?: string;
+  webAppUrl?: string;
   now: () => Date;
   logger: Logger;
 }

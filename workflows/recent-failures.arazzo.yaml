@@ -21,6 +21,8 @@ workflows:
       If coverage.complete is false, the counts, monitors and locations are
       partial (lower bounds): say so and do not report them as totals.
       Each monitor lists its top 10 locations; otherLocations counts the rest.
+      Show the user the resultUrl of any result you mention (in sampleResults);
+      it opens that result in the web app. url is the monitored endpoint.
     inputs:
       type: object
       additionalProperties: false

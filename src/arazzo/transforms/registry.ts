@@ -15,6 +15,7 @@ import { summarizeFailures } from "./failures";
 import { summarizeResultDetail } from "./resultDetail";
 import { TransformInputError } from "./errors";
 import { publicAgents, publicMonitorIdentity, publicMonitorInventory } from "./inventoryExposure";
+import type { ResultContext } from "./resultLink";
 
 export { TransformInputError };
 
@@ -25,8 +26,8 @@ export interface Transform {
   requiredArgs: string[];
   /** Arguments that may be supplied. Checked at build time. */
   optionalArgs?: string[];
-  /** Pure function of its (already-resolved) arguments. Throw TransformInputError on bad input. */
-  apply(args: Record<string, unknown>): unknown | Promise<unknown>;
+  /** Pure function of its (already-resolved) arguments and, for Result links, the run's context. Throw TransformInputError on bad input. */
+  apply(args: Record<string, unknown>, ctx: ResultContext): unknown | Promise<unknown>;
   /**
    * Turns the result into what an MCP client may see. The executor applies it unless the server itself is the consumer,
    * so a result that carries credentials is redacted by default.
@@ -94,7 +95,7 @@ const all: Transform[] = [
     name: "summarizeRunOutcome",
     description: "Pass/fail outcome from a get-result meta block.",
     requiredArgs: ["resultId", "meta"],
-    apply: (a) => summarizeRunOutcome(a),
+    apply: (a, ctx) => summarizeRunOutcome(a, ctx),
   },
   {
     name: "findResources",
@@ -107,13 +108,13 @@ const all: Transform[] = [
     description: "Group FAIL/WARNING results by monitor with counts, locations, HTTP codes and samples.",
     requiredArgs: ["failures", "warnings"],
     optionalArgs: ["includeWarnings", "limit", "window", "failuresTruncated", "warningsTruncated"],
-    apply: (a) => summarizeFailures(a),
+    apply: (a, ctx) => summarizeFailures(a, ctx),
   },
   {
     name: "summarizeResultDetail",
     description: "Whitelisted evidence from a get-result?mode=full response.",
     requiredArgs: ["result"],
-    apply: (a) => summarizeResultDetail(a),
+    apply: (a, ctx) => summarizeResultDetail(a, ctx),
   },
 ];
 

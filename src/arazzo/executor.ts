@@ -243,7 +243,7 @@ export async function executeWorkflow(
       const args = resolveStrict(ref.args, scope, { field: `x-apicontext-transforms.${key}` }, optional) as Record<string, unknown>;
       try {
         const transform = TRANSFORMS.get(ref.name)!;
-        const result = await transform.apply(args);
+        const result = await transform.apply(args, ctx);
         data[key] = transform.publish && !options.unpublished ? transform.publish(result) : result;
       } catch (e) {
         const message = e instanceof TransformInputError ? e.message : `transform "${ref.name}" failed`;
