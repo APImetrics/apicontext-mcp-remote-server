@@ -55,7 +55,8 @@ export interface ApplyData {
   alreadyApplied: boolean;
   /** Ordered actions that were (or, in dry_run, would be) executed. */
   executionOrder: { actionId: string; disposition: string; operationId: string; resourceType: string; logicalKey: string }[];
-  skipped: { actionId: string; disposition: string; reason: string }[];
+  /** Actions with nothing to do; `resourceId` is the existing resource a `reuse` action matched. */
+  skipped: { actionId: string; disposition: string; reason: string; resourceId?: string }[];
   journal: JournalEntry[];
   verification: VerificationResult[];
   compensation?: { attempted: boolean; entries: JournalEntry[]; complete: boolean };
