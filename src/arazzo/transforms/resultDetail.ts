@@ -41,13 +41,24 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
   const httpCode = typeof m.http_code === "number" || typeof m.http_code === "string" ? Number(m.http_code) : null;
   const url = str(m.url);
 
-  const messages = boundedLines(r.messages ?? m.messages, MAX_MESSAGES, sensitiveKey);
-  const fatalMessages = boundedLines(r.fatal_messages ?? m.fatal_messages, MAX_FATAL_MESSAGES, sensitiveKey);
+  const allMessages = lines(r.messages ?? m.messages);
+  const allFatalMessages = lines(r.fatal_messages ?? m.fatal_messages);
+  const allLog = lines(r.log_messages ?? r.log ?? m.log_messages);
+  const safeMessages = redactLines(allMessages, sensitiveKey);
+  const safeFatalMessages = redactLines(allFatalMessages, sensitiveKey);
+  const logWithoutCertificates = allLog.filter((l) => !CERTIFICATE_LINE.test(l));
   // Agent log lines are raw client output, so any mention of a sensitive word drops the line.
-  const log = redactLines(
-    lines(r.log_messages ?? r.log ?? m.log_messages).filter((l) => !CERTIFICATE_LINE.test(l)),
-    (l) => LOG_SENSITIVE.test(l),
-  );
+  const log = redactLines(logWithoutCertificates, (l) => LOG_SENSITIVE.test(l));
+  const messages = safeMessages.slice(0, MAX_MESSAGES);
+  const fatalMessages = safeFatalMessages.slice(0, MAX_FATAL_MESSAGES);
+  // Counts only, taken before the length limits: lines cut for length are not withheld.
+  const withheld = {
+    sensitiveLines:
+      allMessages.length - safeMessages.length +
+      (allFatalMessages.length - safeFatalMessages.length) +
+      (logWithoutCertificates.length - log.length),
+    certificateLines: allLog.length - logWithoutCertificates.length,
+  };
 
   const target = connectionTarget(m, log);
   const noResponse = httpCode === null || httpCode === 0;
@@ -86,9 +97,13 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
     fatalMessages,
     messages,
     log: headAndTail(log),
+    withheld,
     note:
       "Request and response bodies, headers and certificates are intentionally omitted. " +
-      "log is the agent's connection log; failure is inferred from it and is null when the result got an HTTP response or no failure pattern matched.",
+      "log is the agent's connection log; failure is inferred from it and is null when the result got an HTTP response or no failure pattern matched." +
+      (withheld.sensitiveLines || withheld.certificateLines
+        ? ` Withheld: ${withheld.sensitiveLines} sensitive line(s) and ${withheld.certificateLines} certificate line(s), so log and messages are not complete.`
+        : ""),
   };
 }
 
@@ -175,10 +190,6 @@ function redactLines(input: string[], drop: (line: string) => boolean): string[]
 
 function scrub(line: string): string {
   return line.replace(USERINFO, "$1").replace(QUERY, "$1");
-}
-
-function boundedLines(v: unknown, max: number, drop: (line: string) => boolean): string[] {
-  return redactLines(lines(v), drop).slice(0, max);
 }
 
 /** Keep both ends of a long log: how the connection started and where it stopped. */
