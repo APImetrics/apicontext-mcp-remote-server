@@ -329,6 +329,52 @@ describe("summarizeResultDetail", () => {
     expect(d.log).toEqual(["Issue another request to this URL: 'https://api.example.com/next'"]);
   });
 
+  const NOTE =
+    "Request and response bodies, headers and certificates are intentionally omitted. " +
+    "log is the agent's connection log; failure is inferred from it and is null when the result got an HTTP response or no failure pattern matched.";
+
+  it("counts the sensitive and certificate lines it withholds, without showing any of them", () => {
+    const d = summarizeResultDetail({
+      result: {
+        meta: {
+          log_messages: [
+            "Trying 203.0.113.1:443...\n",
+            " subject: CN=madeup-host.example\n",
+            "> Authorization: Bearer MADEUP-BEARER-1\n",
+            "< set-cookie: sid=MADEUP-COOKIE-2; Path=/\n",
+            "Closing connection\n",
+          ],
+        },
+      },
+    });
+    expect(d.log).toEqual(["Trying 203.0.113.1:443...", "Closing connection"]);
+    expect(d.withheld).toEqual({ sensitiveLines: 2, certificateLines: 1 });
+    expect(d.note).toBe(`${NOTE} Withheld: 2 sensitive line(s) and 1 certificate line(s), so log and messages are not complete.`);
+    expect(JSON.stringify(d)).not.toMatch(/madeup|bearer|authorization|cookie|sid=|subject/i);
+  });
+
+  it("counts sensitive messages and fatal messages too, including those past the length limits", () => {
+    const d = summarizeResultDetail({
+      result: {
+        meta: {},
+        messages: ["api_key=MADEUP-KEY-3", ...Array(30).fill("m"), "password: MADEUP-PASS-4"],
+        fatal_messages: ["secret=MADEUP-SECRET-5"],
+      },
+    });
+    expect(d.withheld).toEqual({ sensitiveLines: 3, certificateLines: 0 });
+    expect(d.note).toMatch(/ Withheld: 3 sensitive line\(s\) and 0 certificate line\(s\), so log and messages are not complete\.$/);
+    expect(JSON.stringify(d)).not.toMatch(/madeup|api_key|password|secret/i);
+  });
+
+  it("reports nothing withheld for a clean result, even when it is cut for length", () => {
+    const long = Array.from({ length: 50 }, (_, i) => `line ${i}`);
+    for (const meta of [{}, { messages: long, fatal_messages: long, log_messages: long }]) {
+      const d = summarizeResultDetail({ result: { meta } });
+      expect(d.withheld).toEqual({ sensitiveLines: 0, certificateLines: 0 });
+      expect(d.note).toBe(NOTE);
+    }
+  });
+
   it("strips credentials from URLs, relative paths and curl auth lines", () => {
     const d = summarizeResultDetail({
       result: {
