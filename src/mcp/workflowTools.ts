@@ -12,6 +12,12 @@ export interface SessionContext {
 
 const manifest = manifestJson as unknown as Manifest;
 const MAX_TEXT_CHARS = 20_000;
+/** How to get a smaller answer, for the tools that offer a way; a client may read only the text. */
+const NARROWING_HINTS: Record<string, string> = {
+  find_monitoring_resources: ". Use narrower filters or a smaller limit.",
+  recent_failures: ". Use a shorter window or a smaller limit.",
+  project_inventory: ". Use find_monitoring_resources.",
+};
 
 /**
  * Register one MCP tool per compiled workflow. Nothing here is workflow
@@ -51,7 +57,7 @@ export function present(env: WorkflowEnvelope) {
   for (const w of env.warnings) lines.push(`Warning ${w.code}: ${w.message}`);
   if (env.status !== "error") {
     const data = JSON.stringify(env.data, null, 2);
-    lines.push(data.length > MAX_TEXT_CHARS ? `${data.slice(0, MAX_TEXT_CHARS)}\n… (truncated; full data in structured content)` : data);
+    lines.push(data.length > MAX_TEXT_CHARS ? `${data.slice(0, MAX_TEXT_CHARS)}\n${truncationLine(env.lineage.workflowId, data.length - MAX_TEXT_CHARS)}` : data);
   }
   lines.push(`executionId ${env.lineage.executionId} · project ${env.lineage.projectId ?? "none"}`);
   return {
@@ -59,6 +65,10 @@ export function present(env: WorkflowEnvelope) {
     structuredContent: env as unknown as Record<string, unknown>,
     ...(env.status === "error" ? { isError: true } : {}),
   };
+}
+
+function truncationLine(workflowId: string, omitted: number): string {
+  return `… (truncated; ${omitted} characters left out${NARROWING_HINTS[workflowId] ?? "; full data in structured content"})`;
 }
 
 /** Output schema = the standard envelope, with `data` keys from the workflow. */
