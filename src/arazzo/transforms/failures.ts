@@ -29,7 +29,10 @@ export interface MonitorFailures {
   httpCodes: Record<string, number>;
   /** Most frequent result message, if the API supplies one. */
   topResult: string | null;
+  /** Up to 3 FAIL results. */
   sampleResultIds: string[];
+  /** Up to 3 WARNING results. */
+  sampleWarningResultIds: string[];
 }
 
 /**
@@ -66,6 +69,7 @@ export function summarizeFailures(args: Record<string, unknown>) {
         httpCodes: {},
         topResult: null,
         sampleResultIds: [],
+        sampleWarningResultIds: [],
         _locations: new Map(),
         _results: new Map(),
       };
@@ -92,6 +96,7 @@ export function summarizeFailures(args: Record<string, unknown>) {
     }
     if (m.result) entry._results.set(m.result, (entry._results.get(m.result) ?? 0) + 1);
     if (item.id && entry.sampleResultIds.length < 3 && kind === "fail") entry.sampleResultIds.push(item.id);
+    if (item.id && entry.sampleWarningResultIds.length < 3 && kind === "warning") entry.sampleWarningResultIds.push(item.id);
   };
 
   for (const f of failures as ResultItem[]) add(f, "fail");
@@ -106,6 +111,9 @@ export function summarizeFailures(args: Record<string, unknown>) {
     }))
     .sort((a, b) => b.failCount - a.failCount || b.warningCount - a.warningCount || a.callId.localeCompare(b.callId));
 
+  const returned = monitors.slice(0, limit);
+  const hasSample = returned.some((m) => m.sampleResultIds.length || m.sampleWarningResultIds.length);
+
   return {
     window,
     totals: {
@@ -114,10 +122,12 @@ export function summarizeFailures(args: Record<string, unknown>) {
       monitorsAffected: monitors.length,
       locationsAffected: locations.size,
     },
-    monitors: monitors.slice(0, limit),
+    monitors: returned,
     truncated: monitors.length > limit,
-    note: monitors.length
-      ? "Use result_detail with a sampleResultId for evidence, and find_monitoring_resources with ids for names and schedules."
-      : "No failing results in this window.",
+    note: !monitors.length
+      ? "No failing results in this window."
+      : hasSample
+        ? "Use result_detail with a sampleResultId or sampleWarningResultId for evidence, and find_monitoring_resources with ids for names and schedules."
+        : "Use find_monitoring_resources with ids for names and schedules.",
   };
 }
