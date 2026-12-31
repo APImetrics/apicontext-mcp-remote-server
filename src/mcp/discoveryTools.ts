@@ -18,6 +18,7 @@ interface OperationSummary {
 
 const operations = operationsJson as unknown as OperationSummary[];
 const byId = new Map(operations.map((o) => [o.operationId, o]));
+const allTags = [...new Set(operations.flatMap((o) => o.tags))].sort();
 const manifest = manifestJson as unknown as Manifest;
 
 /** operationId → workflows that already use it. */
@@ -48,25 +49,30 @@ export function registerDiscoveryTools(server: McpServer): void {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async ({ query, tag, limit }) => {
+      if (tag && !allTags.some((t) => t.toLowerCase() === tag.toLowerCase())) {
+        const note = `Unknown tag "${tag}". Available tags: ${allTags.join(", ")}.`;
+        return { content: [{ type: "text", text: JSON.stringify({ note, total: 0, returned: 0, results: [] }, null, 2) }] };
+      }
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
-      const hits = operations
+      const matches = operations
         .filter((o) => !tag || o.tags.some((t) => t.toLowerCase() === tag.toLowerCase()))
         .map((o) => {
           const hay = `${o.operationId} ${o.path} ${o.summary ?? ""} ${o.tags.join(" ")} ${o.description ?? ""}`.toLowerCase();
           return { o, score: terms.reduce((n, t) => n + (hay.includes(t) ? 1 : 0), 0) };
         })
         .filter((h) => h.score > 0)
-        .sort((a, b) => b.score - a.score || a.o.operationId.localeCompare(b.o.operationId))
-        .slice(0, limit ?? 15)
-        .map(({ o }) => ({
-          operationId: o.operationId,
-          method: o.method,
-          path: o.path,
-          summary: o.summary,
-          readOnly: o.readOnly,
-          usedByWorkflows: usedBy.get(o.operationId) ?? [],
-        }));
-      return { content: [{ type: "text", text: JSON.stringify({ note: NOTE, results: hits }, null, 2) }] };
+        .sort((a, b) => b.score - a.score || a.o.operationId.localeCompare(b.o.operationId));
+      const results = matches.slice(0, limit ?? 15).map(({ o }) => ({
+        operationId: o.operationId,
+        method: o.method,
+        path: o.path,
+        summary: o.summary,
+        readOnly: o.readOnly,
+        usedByWorkflows: usedBy.get(o.operationId) ?? [],
+      }));
+      return {
+        content: [{ type: "text", text: JSON.stringify({ note: NOTE, total: matches.length, returned: results.length, results }, null, 2) }],
+      };
     },
   );
 

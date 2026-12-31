@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Validator } from "@cfworker/json-schema";
+import operationsJson from "../src/generated/operations.json";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -297,6 +298,35 @@ describe("MCP surface", () => {
     const desc = await client.callTool({ name: "describe_operation", arguments: { operationId: "create-schedule" } });
     const op = JSON.parse((desc.content as any)[0].text);
     expect(op).toMatchObject({ method: "POST", path: "/api/3/schedules/", readOnly: false, usedByWorkflows: [] });
+
+    const find = async (args: Record<string, unknown>) => {
+      const res = await client.callTool({ name: "search_operations", arguments: args });
+      return JSON.parse((res.content as any)[0].text);
+    };
+    // More matches than are returned: the total does not depend on the limit, which only cuts the same ranking.
+    const broad = await find({ query: "get" });
+    expect(broad.results).toHaveLength(15);
+    expect(broad.returned).toBe(15);
+    const text = (o: any) => [o.operationId, o.path, o.summary, o.description, ...o.tags].join(" ").toLowerCase();
+    expect(broad.total).toBe(operationsJson.filter((o) => text(o).includes("get")).length);
+    expect(broad.total).toBeGreaterThan(50);
+    const more = await find({ query: "get", limit: 50 });
+    expect(more).toMatchObject({ total: broad.total, returned: 50 });
+    expect(more.results.slice(0, 15)).toEqual(broad.results);
+
+    const tags = [...new Set(operationsJson.flatMap((o) => o.tags))].sort();
+    expect(await find({ query: "get", tag: "Schedulez" })).toEqual({
+      note: `Unknown tag "Schedulez". Available tags: ${tags.join(", ")}.`,
+      total: 0,
+      returned: 0,
+      results: [],
+    });
+    const tagged = await find({ query: "schedule", tag: "sCHEDULES" });
+    expect(tagged.total).toBeGreaterThan(0);
+    expect(tagged.note).toBe(broad.note);
+
+    expect(broad.note).toMatch(/^Discovery only: /);
+    expect(await find({ query: "zzqqxx" })).toEqual({ note: broad.note, total: 0, returned: 0, results: [] });
   });
 
   it("run_and_collect triggers the run, polls until the result exists, and summarizes it", async () => {
