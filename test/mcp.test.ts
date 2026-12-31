@@ -3,7 +3,7 @@ import { Validator } from "@cfworker/json-schema";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { registerWorkflowTools } from "../src/mcp/workflowTools";
+import { present, registerWorkflowTools } from "../src/mcp/workflowTools";
 import { registerDiscoveryTools } from "../src/mcp/discoveryTools";
 import { registerApplyTools } from "../src/mcp/applyTools";
 import type { OperationInvoker, OperationRequest } from "../src/arazzo/types";
@@ -122,6 +122,54 @@ const CALLS: Record<string, Record<string, unknown>> = {
     markets: [{ key: "fr_fr", name: "France", region: "Country:FR", journeys: [{ key: "home", label: "Home", url: "https://ex.com/fr" }] }],
   },
 };
+
+describe("present (text rendering)", () => {
+  type Envelope = Parameters<typeof present>[0];
+  const envelope = (workflowId: string, data: Record<string, unknown>, over: Partial<Envelope> = {}): Envelope => ({
+    status: "ok",
+    data,
+    summary: "Done.",
+    warnings: [],
+    quality: { completeness: 1, stepsSucceeded: 1, stepsAttempted: 1, retries: 0 },
+    lineage: {
+      projectId: "p1",
+      workflowId,
+      workflowVersion: "0.1.0",
+      specVersion: "1",
+      executedAt: "2026-09-25T10:00:00.000Z",
+      executionId: "e1",
+      operations: [],
+      sourceIds: {},
+    },
+    execution: { durationMs: 1, stepsExecuted: 1, timedOut: false },
+    artifacts: [],
+    ...over,
+  });
+  const FOOTER = "\n\nexecutionId e1 · project p1";
+  /** Data whose JSON is exactly `length` characters. */
+  const dataOf = (length: number) => ({ text: "x".repeat(length - JSON.stringify({ text: "" }, null, 2).length) });
+
+  it.each([
+    ["find_monitoring_resources", "… (truncated; 1234 characters left out. Use narrower filters or a smaller limit.)"],
+    ["recent_failures", "… (truncated; 1234 characters left out. Use a shorter window or a smaller limit.)"],
+    ["project_inventory", "… (truncated; 1234 characters left out. Use find_monitoring_resources.)"],
+    ["api_performance_overview", "… (truncated; 1234 characters left out; full data in structured content)"],
+    ["apply_monitoring_plan", "… (truncated; 1234 characters left out; full data in structured content)"],
+  ])("says how much of a long %s answer was cut and how to get the rest", (workflowId, line) => {
+    const data = dataOf(21_234);
+    const { content, structuredContent } = present(envelope(workflowId, data));
+    expect(content[0].text.endsWith(`Done.\n\n${JSON.stringify(data, null, 2).slice(0, 20_000)}\n${line}${FOOTER}`), content[0].text.slice(-200)).toBe(true);
+    expect(structuredContent.data).toEqual(data);
+  });
+
+  it("leaves answers up to the limit and errors as they were", () => {
+    const atLimit = dataOf(20_000);
+    const full = present(envelope("recent_failures", atLimit)).content[0].text;
+    expect(full.endsWith(`Done.\n\n${JSON.stringify(atLimit, null, 2)}${FOOTER}`), full.slice(-200)).toBe(true);
+    const failed = present(envelope("recent_failures", dataOf(21_234), { status: "error", error: { code: "TIMEOUT", message: "Too slow" } }));
+    expect(failed.content[0].text).toMatch(/Done\.\n\nError TIMEOUT: Too slow\n\nexecutionId e1 · project p1$/);
+  });
+});
 
 describe("MCP surface", () => {
   it("lists every workflow plus apply and discovery tools, with correct read-only flags", async () => {
