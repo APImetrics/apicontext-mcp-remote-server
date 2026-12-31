@@ -19,8 +19,9 @@ workflows:
       response, `failure` names the stage it stopped at (dns, connect, tls,
       response) and why (e.g. timeout, refused, reset), with the log line that
       shows it; trust it over the timing fields, which stay null for a stage
-      that started but never finished. Use it on a sampleResultId from
-      recent_failures, or to check a pending run_and_collect result later.
+      that started but never finished. Use it on a sampleResultId or
+      sampleWarningResultId from recent_failures, or to check a pending
+      run_and_collect result later.
       Request/response bodies, headers and certificates are never returned,
       and query strings and embedded credentials are stripped from URLs.
       Read-only. Requires

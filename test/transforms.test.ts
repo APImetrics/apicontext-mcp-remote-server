@@ -206,6 +206,36 @@ describe("summarizeFailures", () => {
     expect(r.monitors.map((m) => m.callId)).toEqual(["b"]);
     expect(r.truncated).toBe(true);
   });
+
+  const result = (call: string, id?: string) => ({ ...(id ? { id } : {}), meta: { call_id: call, start_time: "t" } });
+  const WITH_SAMPLES =
+    "Use result_detail with a sampleResultId or sampleWarningResultId for evidence, and find_monitoring_resources with ids for names and schedules.";
+  const WITHOUT_SAMPLES = "Use find_monitoring_resources with ids for names and schedules.";
+
+  it("samples up to 3 warning results separately from failures", () => {
+    const warnings = ["w1", "w2", "w3", "w4"].map((id) => result("a", id));
+    const warningOnly = summarizeFailures({ failures: [], warnings });
+    expect(warningOnly.monitors[0]).toMatchObject({ warningCount: 4, sampleResultIds: [], sampleWarningResultIds: ["w1", "w2", "w3"] });
+    expect(warningOnly.note).toBe(WITH_SAMPLES);
+
+    const failures = ["f1", "f2", "f3", "f4"].map((id) => result("a", id));
+    const both = summarizeFailures({ failures, warnings });
+    expect(both.monitors[0]).toMatchObject({ sampleResultIds: ["f1", "f2", "f3"], sampleWarningResultIds: ["w1", "w2", "w3"] });
+    const failOnly = summarizeFailures({ failures, warnings, includeWarnings: false });
+    expect(failOnly.monitors[0]).toMatchObject({ sampleResultIds: ["f1", "f2", "f3"], sampleWarningResultIds: [] });
+    expect(failOnly.note).toBe(WITH_SAMPLES);
+  });
+
+  it("does not point to samples when no returned monitor has one", () => {
+    const noIds = summarizeFailures({ failures: [result("a")], warnings: [result("b")] });
+    expect(noIds.monitors.map((m) => [m.sampleResultIds, m.sampleWarningResultIds])).toEqual([[[], []], [[], []]]);
+    expect(noIds.note).toBe(WITHOUT_SAMPLES);
+    // The only sample belongs to a monitor beyond the limit.
+    const cut = summarizeFailures({ failures: [result("a")], warnings: [result("b", "w1")], limit: 1 });
+    expect(cut.monitors.map((m) => m.callId)).toEqual(["a"]);
+    expect(cut.note).toBe(WITHOUT_SAMPLES);
+    expect(summarizeFailures({ failures: [], warnings: [] }).note).toBe("No failing results in this window.");
+  });
 });
 
 describe("summarizeResultDetail", () => {
