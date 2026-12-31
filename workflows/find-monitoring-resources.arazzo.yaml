@@ -15,8 +15,9 @@ workflows:
       inventory. Give at least one filter: query (name substring), url
       (monitor target), tag, type (api | www | mcp | workflow | schedule), or ids. Each match includes its
       id, the schedules it belongs to, and (for monitors) the workflows that
-      include it. Use this to get the ids other tools need. Read-only.
-      Requires select_project first.
+      include it. A monitor's schedules include those of its workflows, marked
+      with viaWorkflowId and viaWorkflowName. Use this to get the ids other
+      tools need. Read-only. Requires select_project first.
     inputs:
       type: object
       additionalProperties: false

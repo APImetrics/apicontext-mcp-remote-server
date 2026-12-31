@@ -146,7 +146,36 @@ describe("findResources", () => {
   it("matches by url (normalized) and reports membership", () => {
     const r = findResources({ monitors, workflows, schedules, filters: { url: "https://ex.com/api" } });
     expect(r.total).toBe(1);
-    expect(r.matches[0]).toMatchObject({ id: "m1", schedules: [{ id: "s1", frequency: 300 }], workflows: [{ id: "w1" }] });
+    expect(r.matches[0]).toMatchObject({
+      id: "m1",
+      schedules: [{ id: "s1", frequency: 300 }, { id: "s1", frequency: 300, viaWorkflowId: "w1" }],
+      workflows: [{ id: "w1" }],
+    });
+  });
+
+  it("lists the schedules a monitor inherits from its workflows, once per route", () => {
+    const schedule = (id: string, target_ids: string[]) => ({
+      meta: { id, name: `Schedule ${id}` },
+      schedule: { frequency: 600, target_ids, regions: ["all"], locations: ["l1"] },
+    });
+    const entry = (id: string) => ({ id, name: `Schedule ${id}`, frequency: 600, regions: ["all"], locations: ["l1"] });
+    const via = { viaWorkflowId: "w1", viaWorkflowName: "Journey" };
+    const find = (id: string, list: unknown[], flows: unknown[] = workflows) =>
+      findResources({ monitors, workflows: flows, schedules: list, filters: { ids: [id] } }).matches[0].schedules;
+
+    // Only through the workflow, both ways, and only directly.
+    expect(find("m1", [schedule("s1", ["w1"])])).toEqual([{ ...entry("s1"), ...via }]);
+    expect(find("m1", [schedule("s1", ["m1", "w1"])])).toEqual([entry("s1"), { ...entry("s1"), ...via }]);
+    expect(find("m1", [schedule("s1", ["m1"])])).toEqual([entry("s1")]);
+    // Every containing workflow counts.
+    const second = { id: "w2", meta: { name: "Checkout" }, workflow: { call_ids: ["m2", "m1"] } };
+    expect(find("m1", [schedule("s1", ["w1", "w2"])], [...workflows, second])).toEqual([
+      { ...entry("s1"), ...via },
+      { ...entry("s1"), viaWorkflowId: "w2", viaWorkflowName: "Checkout" },
+    ]);
+    // The workflow's own entry is direct, and a monitor outside it inherits nothing.
+    expect(find("w1", [schedule("s1", ["w1"])])).toEqual([entry("s1")]);
+    expect(find("m2", [schedule("s1", ["w1"])])).toEqual([]);
   });
 
   it("filters by type/tag/ids and truncates to limit", () => {

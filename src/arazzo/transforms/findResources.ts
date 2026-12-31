@@ -17,8 +17,19 @@ export interface ResourceMatch {
   url?: string;
   method?: string;
   tags: string[];
-  /** Schedules this monitor or workflow is a target of. */
-  schedules: { id: string; name: string; frequency?: number; regions: string[]; locations: string[] }[];
+  /**
+   * Schedules this monitor or workflow is a target of. A monitor also lists the schedules of each workflow that
+   * includes it, marked with that workflow; a schedule reached both ways appears once per route.
+   */
+  schedules: {
+    id: string;
+    name: string;
+    frequency?: number;
+    regions: string[];
+    locations: string[];
+    viaWorkflowId?: string;
+    viaWorkflowName?: string;
+  }[];
   /** Workflows that include this monitor (monitors only). */
   workflows?: { id: string; name: string }[];
   /** Target ids (schedules only). */
@@ -47,6 +58,8 @@ export function findResources(args: Record<string, unknown>) {
       .filter((s) => s.targetIds.includes(id))
       .map((s) => ({ id: s.id, name: s.name, frequency: s.frequency, regions: s.regions, locations: s.locations }));
   const workflowsOf = (id: string) => workflows.filter((w) => w.callIds.includes(id)).map((w) => ({ id: w.id, name: w.name }));
+  const inheritedSchedulesOf = (id: string) =>
+    workflowsOf(id).flatMap((w) => schedulesOf(w.id).map((s) => ({ ...s, viaWorkflowId: w.id, viaWorkflowName: w.name })));
 
   const all: ResourceMatch[] = [
     ...monitors.map((m): ResourceMatch => ({
@@ -56,7 +69,7 @@ export function findResources(args: Record<string, unknown>) {
       url: m.url,
       method: m.method,
       tags: m.tags,
-      schedules: schedulesOf(m.id),
+      schedules: [...schedulesOf(m.id), ...inheritedSchedulesOf(m.id)],
       workflows: workflowsOf(m.id),
     })),
     ...workflows.map((w): ResourceMatch => ({ id: w.id, kind: "workflow", name: w.name, tags: w.tags, schedules: schedulesOf(w.id) })),
