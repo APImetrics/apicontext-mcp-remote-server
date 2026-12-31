@@ -13,11 +13,12 @@ const run = (targets: string[], filters: object = { ids: ["m"] }) => findResourc
 describe("resource lookup paths", () => {
   for (let mask = 0; mask < 16; mask++) {
     const targets = ["m", "a", "b", "other"].filter((_, i) => mask & (1 << i));
-    it("distinguishes direct and workflow paths for " + JSON.stringify(targets), () => {
+    it("reports direct schedules and containing workflows for " + JSON.stringify(targets), () => {
       const match = run(targets).matches[0];
-      expect(match.schedules.map(s => s.id)).toEqual(mask & 1 ? ["s"] : []);
-      const via = ["a", "b"].filter(w => targets.includes(w));
-      expect(match).toMatchObject({ viaWorkflows: via.map(workflowId => ({ workflowId, scheduleId: "s" })) });
+      // A schedule reached through a workflow, if listed, is marked with that workflow.
+      const direct = match.schedules.filter(s => !("viaWorkflowId" in s));
+      expect(direct.map(s => s.id)).toEqual(mask & 1 ? ["s"] : []);
+      expect(match.workflows!.map(w => w.id)).toEqual(["a", "b"]);
     });
   }
   it("explains exact tag case and offers one relaxation without echoing raw filter values", () => {

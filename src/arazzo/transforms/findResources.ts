@@ -22,10 +22,6 @@ export interface ResourceMatch {
   schedules: { id: string; name: string; frequency?: number; regions: string[]; locations: string[] }[];
   /** Workflows that include this monitor (monitors only). */
   workflows?: { id: string; name: string }[];
-  /** One path per schedule and containing workflow. Does not imply execution. */
-  viaWorkflows?: { workflowId: string; scheduleId: string }[];
-  viaWorkflowsTotal?: number;
-  viaWorkflowsTruncated?: boolean;
   /** Target ids (schedules only). */
   targetIds?: string[];
 }
@@ -87,40 +83,6 @@ export function findResources(args: Record<string, unknown>) {
   );
   // Match on the stored URL, but never return its userinfo, query or fragment.
   const visible = matches.slice(0, limit).map((m) => (m.url === undefined ? m : { ...m, url: publicUrl(m.url) }));
-  // Bound new path data across the entire response, independent of the match limit.
-  let remainingPairs = 256;
-  let remainingBytes = 32 * 1024 - 2;
-  const targets = new Map<string, Set<string>>();
-  for (const schedule of schedules) {
-    if (!schedule.id) continue;
-    const ids = targets.get(schedule.id) ?? new Set<string>();
-    for (const id of schedule.targetIds) ids.add(id);
-    targets.set(schedule.id, ids);
-  }
-  for (const match of visible) {
-    if (!match.workflows) continue;
-    const workflowIds = new Set(match.workflows.map(w => w.id).filter(Boolean));
-    match.viaWorkflows = [];
-    let total = 0;
-    for (const [scheduleId, ids] of targets) {
-      for (const workflowId of ids) {
-        if (!workflowIds.has(workflowId)) continue;
-        total++;
-        if (!remainingPairs) continue;
-        const path = { workflowId, scheduleId };
-        const bytes = Buffer.byteLength(JSON.stringify(path)) + 1;
-        if (bytes > remainingBytes) {
-          remainingPairs = 0;
-          continue;
-        }
-        match.viaWorkflows.push(path);
-        remainingBytes -= bytes;
-        remainingPairs--;
-      }
-    }
-    match.viaWorkflowsTotal = total;
-    match.viaWorkflowsTruncated = match.viaWorkflows.length < total;
-  }
   return {
     total: matches.length, truncated: matches.length > limit, matches: visible, appliedFilters,
     ...(relax ? { nextStep: relax === "tag"
