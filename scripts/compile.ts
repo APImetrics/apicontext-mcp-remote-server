@@ -105,7 +105,7 @@ const STEP_KEYS = new Set([
   "outputs",
   "x-apicontext-pagination",
 ]);
-const PAGINATION_KEYS = new Set(["itemsPointer", "nextCursorPointer", "morePointer", "cursorParameter", "maxPages", "maxItems"]);
+const PAGINATION_KEYS = new Set(["itemsPointer", "nextCursorPointer", "morePointer", "cursorParameter", "maxPages", "maxItems", "allowTruncation"]);
 
 /** JSON Schema keywords allowed in workflow inputs, by type. */
 const SCHEMA_COMMON = ["type", "description", "title", "default"];
@@ -616,6 +616,9 @@ function compilePagination(
   if (!(Number.isInteger(raw.maxItems) && raw.maxItems >= 1 && raw.maxItems <= MAX_PAGINATED_ITEMS)) {
     errors.push(`${at}: maxItems must be an integer from 1 to ${MAX_PAGINATED_ITEMS}`);
   }
+  if (raw.allowTruncation !== undefined && typeof raw.allowTruncation !== "boolean") {
+    errors.push(`${at}: allowTruncation must be a boolean`);
+  }
   if (errors.length > before) return undefined;
   return {
     itemsPointer: raw.itemsPointer,
@@ -624,6 +627,7 @@ function compilePagination(
     cursorParameter: raw.cursorParameter,
     maxPages: raw.maxPages,
     maxItems: raw.maxItems,
+    ...(raw.allowTruncation === true ? { allowTruncation: true } : {}),
   };
 }
 

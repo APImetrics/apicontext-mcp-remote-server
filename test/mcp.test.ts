@@ -13,10 +13,10 @@ import type { OperationInvoker, OperationRequest } from "../src/arazzo/types";
  * schemas, annotations, and output-schema validation are exercised exactly as
  * a client would see them. The API is faked at the OperationInvoker boundary.
  */
-async function connect(projectId: string | undefined, invoker: OperationInvoker) {
+async function connect(projectId: string | undefined | (() => string | undefined), invoker: OperationInvoker) {
   const server = new McpServer({ name: "test", version: "0.0.0" });
-  registerWorkflowTools(server, { getProjectId: () => projectId }, invoker);
-  registerApplyTools(server, { getProjectId: () => projectId }, invoker);
+  registerWorkflowTools(server, { getProjectId: typeof projectId === "function" ? projectId : () => projectId }, invoker);
+  registerApplyTools(server, { getProjectId: typeof projectId === "function" ? projectId : () => projectId }, invoker);
   registerDiscoveryTools(server);
   const [clientT, serverT] = InMemoryTransport.createLinkedPair();
   await server.connect(serverT);
@@ -78,7 +78,7 @@ const fakeApi = (calls: OperationRequest[] = []): OperationInvoker => ({
           ? req.query.cursor
             ? { status: 200, body: { results: [item("f2", 503)], meta: { next_cursor: null, more: false, project_id: "p1" } } }
             : { status: 200, body: { results: [item("f1", 503)], meta: { next_cursor: "c2", more: true, project_id: "p1" } } }
-          : { status: 200, body: { results: [item("w1", 200)], meta: { next_cursor: null, more: false, project_id: "p1" } } };
+          : { status: 200, body: { results: [item(cat === "SLOW" ? "s1" : "w1", 200)], meta: { next_cursor: null, more: false, project_id: "p1" } } };
       }
       case "run-monitor":
         return { status: 200, body: { call_id: "m1", location_id: req.body && (req.body as any).location_id ? (req.body as any).location_id : "fr-api-1", result_id: "r1" } };
@@ -207,6 +207,25 @@ describe("credential boundary across other responses", () => {
     expect(JSON.stringify(result)).not.toMatch(/CANARY/);
     expect((result.structuredContent as any).data.agents.agents["fr-api-1"].meta).toEqual({ id: "fr-api-1" });
   });
+
+  it("hostname tools return only string monitor and location ids, never nested objects", async () => {
+    const client = await connect("p1", patched((req, res) => {
+      if (req.operationId === "list-results") {
+        for (const r of res.body.results) {
+          r.meta.start_time = "2026-09-23T10:00:00Z";
+          r.meta.call_id = { id: "m1", headers: [{ key: "Authorization", value: "Bearer NESTED_CANARY" }] };
+          r.meta.location_id = { remote_addr: "LOCATION_CANARY" };
+          r.meta.url = "https://ex.com/api?token=HOST_QUERY_CANARY";
+        }
+      }
+      return res;
+    }));
+    for (const name of ["hostname_recent_findings", "hostname_health_summary"]) {
+      const result = await client.callTool({ name, arguments: { hostname: "ex.com", ...WINDOW } });
+      expect(result.isError).not.toBe(true);
+      expect(JSON.stringify(result)).not.toMatch(/CANARY/);
+    }
+  });
 });
 
 const CALLS: Record<string, Record<string, unknown>> = {
@@ -215,6 +234,7 @@ const CALLS: Record<string, Record<string, unknown>> = {
   find_monitoring_resources: { query: "checkout" },
   run_and_collect: { monitorId: "m1", locationId: "fr-api-1" },
   recent_failures: { lastMinutes: 30 },
+  hostname_recent_findings: { hostname: "ex.com", ...WINDOW },
   result_detail: { resultId: "r1" },
   api_performance_overview: { ...WINDOW },
   browser_performance_overview: { ...WINDOW, locationIds: ["fr-www-1"] },
@@ -230,7 +250,7 @@ describe("MCP surface", () => {
     const client = await connect("p1", fakeApi());
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
-      [...Object.keys(CALLS), "apply_monitoring_plan", "describe_operation", "search_operations"].sort(),
+      [...Object.keys(CALLS), "hostname_health_summary", "apply_monitoring_plan", "describe_operation", "search_operations"].sort(),
     );
     expect(tools.map((t) => t.name)).not.toContain("call_operation");
     const writes = new Set(["run_and_collect", "apply_monitoring_plan"]);
@@ -411,6 +431,57 @@ describe("MCP surface", () => {
     expect((both.structuredContent as any).error.message).toMatch(/not both/);
   });
 
+  it.each([true, false])("reports the original project on error, project switch = %s", async (change) => {
+    let project = "p1";
+    const client = await connect(() => project, { invoke: async () => {
+      if (change) project = "p2";
+      return { status: 403, body: { message: "Forbidden" } };
+    }});
+    const res = await client.callTool({ name: "recent_failures", arguments: {} });
+    await client.close();
+    const env = res.structuredContent as any;
+    const text = (res.content as any)[0].text;
+    expect(res.isError).toBe(true);
+    expect(env.status).toBe("error");
+    expect(env.lineage.projectId).toBe("p1");
+    expect(text.split("\n")[0]).toBe(`Status error · project p1 · ${env.error.code}`);
+    expect(env.warnings.some((w: {code: string}) => w.code === "PROJECT_CHANGED")).toBe(change);
+    expect(text.includes("PROJECT_CHANGED")).toBe(change);
+    expect(text).not.toContain("project p2");
+  });
+
+  it("explains an empty FAIL/WARNING search during a Slow-only window", async () => {
+    const categories: string[] = [];
+    const client = await connect("p1", { invoke: async req => {
+      const cat = req.query.result_category;
+      categories.push(cat);
+      const results = cat === "SLOW" ? [{ id: "slow1", meta: { result_category: cat } }] : [];
+      return { status: 200, body: { results, meta: { more: false, project_id: "p1" } } };
+    }});
+    const res = await client.callTool({name:"recent_failures",arguments:{}});
+    expect(res.isError).toBeFalsy();
+    expect(categories).toEqual(["FAIL","WARNING"]);
+    const report = (res.structuredContent as any).data.failures;
+    expect(report.latestFailure).toBeNull();
+    expect(report.note).toContain("SLOW");
+    expect((res.content as any)[0].text).toContain("SLOW");
+    await client.close();
+  });
+
+  it("keeps category exclusions visible when the text report is truncated", async () => {
+    const client = await connect("p1", { invoke: async req => {
+      const results = Array.from({ length: 20 }, (_, i) => ({
+        id: "r"+i, meta: {call_id:"m"+i, result:"x".repeat(2000), result_category:req.query.result_category},
+      }));
+      return {status:200,body:{results,meta:{more:false,project_id:"p1"}}};
+    }});
+    const res = await client.callTool({name:"recent_failures",arguments:{includeWarnings:false}});
+    const text = (res.content as any)[0].text;
+    expect(text).toContain("truncated");
+    expect(text).toContain("WARNING and SLOW results are excluded");
+    await client.close();
+  });
+
   it("recent_failures groups paginated FAIL and WARNING results by monitor", async () => {
     const calls: OperationRequest[] = [];
     const client = await connect("p1", fakeApi(calls));
@@ -449,5 +520,60 @@ describe("MCP surface", () => {
     });
     const text = JSON.stringify(res);
     for (const secret of ["SUPERSECRET", "SECRETCOOKIE", "4111111111111111", "customer data"]) expect(text).not.toContain(secret);
+  });
+});
+
+describe("hostname recent findings integration", () => {
+  it("returns only matching in-window evidence using the registered read-only workflow", async () => {
+    const calls: OperationRequest[] = [];
+    const client = await connect("p1", fakeApi(calls));
+    try {
+      const list = await client.listTools();
+      const tool = list.tools.find((t) => t.name === "hostname_recent_findings");
+      expect(tool?.annotations?.readOnlyHint).toBe(true);
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "ex.com", from: "2026-10-10T07:00:00Z", to: "2026-10-10T08:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(reply.isError).not.toBe(true);
+      expect(body.status).toBe("ok");
+      expect(body.lineage.projectId).toBe("p1");
+      expect(body.data.findings.findings.map((x: any) => x.resultId).sort()).toEqual(["f1", "f2", "s1", "w1"]);
+      expect(body.data.findings.coverage).toBe("incomplete");
+      expect(body.data.findings.note).toMatch(/does not mean/);
+      expect(calls.filter((c) => c.operationId === "list-results")).toHaveLength(4);
+      expect(JSON.stringify(body)).not.toContain("SUPERSECRET");
+    } finally { await client.close(); }
+  });
+  it("does not conflate stale evidence or other hosts with current hostname evidence", async () => {
+    const client = await connect("p1", fakeApi());
+    try {
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "other.example", from: "2026-01-01T00:00:00Z", to: "2026-01-02T00:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(body.data.findings.findings).toEqual([]);
+      expect(body.data.findings.coverage).toBe("incomplete");
+    } finally { await client.close(); }
+  });
+  it("refuses project-scoped diagnosis without an explicitly selected project", async () => {
+    const calls: OperationRequest[] = [];
+    const client = await connect(undefined, fakeApi(calls));
+    try {
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "ex.com", from: "2026-10-10T07:00:00Z", to: "2026-10-10T08:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(body.error.code).toBe("PROJECT_NOT_SELECTED");
+      expect(calls).toHaveLength(0);
+    } finally { await client.close(); }
+  });
+});
+
+describe("hostname findings incomplete sources", () => {
+  it("does not return an apparently complete empty answer when a result page is denied", async () => {
+    const base = fakeApi();
+    const invoker: OperationInvoker = { invoke: async (req) => req.operationId === "list-results" && req.query.cursor ? { status: 403, body: {} } : base.invoke(req) };
+    const client = await connect("p1", invoker);
+    try {
+      const reply = await client.callTool({ name: "hostname_recent_findings", arguments: { hostname: "ex.com", from: "2026-10-10T07:00:00Z", to: "2026-10-10T08:00:00Z" } });
+      const body = reply.structuredContent as any;
+      expect(body.status).not.toBe("ok");
+      expect(body.data?.findings?.findings).toBeUndefined();
+    } finally { await client.close(); }
   });
 });

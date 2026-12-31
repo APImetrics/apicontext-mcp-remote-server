@@ -95,7 +95,17 @@ export function summarizeFailures(args: Record<string, unknown>) {
     if (item.id && entry.sampleResultIds.length < 3 && kind === "fail") entry.sampleResultIds.push(item.id);
   };
 
-  for (const f of failures as ResultItem[]) add(f, "fail");
+  let latestFailure: { callId: string; resultId: string; startTime: string } | null = null;
+  let latestTime = -Infinity;
+  for (const f of failures as ResultItem[]) {
+    add(f, "fail");
+    if (!f.id || !f.meta?.call_id || !f.meta.start_time) continue;
+    const time = Date.parse(f.meta.start_time);
+    if (time > latestTime || (time === latestTime && latestFailure && f.id < latestFailure.resultId)) {
+      latestTime = time;
+      latestFailure = { callId: f.meta.call_id, resultId: f.id, startTime: f.meta.start_time };
+    }
+  }
   if (includeWarnings) for (const w of warnings as ResultItem[]) add(w, "warning");
 
   const monitors = [...byMonitor.values()]
@@ -115,10 +125,13 @@ export function summarizeFailures(args: Record<string, unknown>) {
       monitorsAffected: monitors.length,
       locationsAffected: locations.size,
     },
-    monitors: monitors.slice(0, limit),
+    // Preserve scope in the text rendering even when the group list is clipped.
     truncated: monitors.length > limit,
-    note: monitors.length
+    note: (monitors.length
       ? "Use result_detail with a sampleResultId for evidence, and find_monitoring_resources with ids for names and schedules."
-      : "No failing results in this window.",
+      : "No failing results in this window.") +
+      (includeWarnings ? " SLOW results are excluded." : " WARNING and SLOW results are excluded."),
+    latestFailure,
+    monitors: monitors.slice(0, limit),
   };
 }

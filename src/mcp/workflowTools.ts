@@ -30,12 +30,19 @@ export function registerWorkflowTools(server: McpServer, session: SessionContext
         annotations: { title: wf.title, ...wf.annotations },
       },
       async (args: Record<string, unknown>) => {
+        const projectId = session.getProjectId();
         const envelope = await executeWorkflow(wf, manifest.specVersion, args, invoker, {
           executionId: crypto.randomUUID(),
-          projectId: session.getProjectId(),
+          projectId,
           now: () => new Date(),
           logger: { log: (event) => console.log(JSON.stringify(event)) },
         });
+        if (session.getProjectId() !== projectId) {
+          envelope.warnings.unshift({
+            code: "PROJECT_CHANGED",
+            message: "The selected project changed during this request. Check the original project before acting on this response.",
+          });
+        }
         return present(envelope);
       },
     );
@@ -44,7 +51,8 @@ export function registerWorkflowTools(server: McpServer, session: SessionContext
 
 /** Envelope → MCP result: structured content plus a readable text rendering. */
 export function present(env: WorkflowEnvelope) {
-  const lines = [env.summary];
+  const header = `Status ${env.status} · project ${env.lineage.projectId ?? "none"}`;
+  const lines = [env.error ? `${header} · ${env.error.code}` : header, env.summary];
   if (env.error) {
     lines.push(`Error ${env.error.code}${env.error.stepId ? ` at step ${env.error.stepId}` : ""}: ${env.error.message}`);
   }

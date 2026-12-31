@@ -1,0 +1,111 @@
+arazzo: 1.0.1
+info:
+  title: APIContext hostname findings
+  version: 0.1.0
+sourceDescriptions:
+  - name: apimetrics
+    url: ../sources/apimetrics.qc.openapi.json
+    type: openapi
+
+workflows:
+  - workflowId: hostname_recent_findings
+    summary: Recent observed problems for one hostname
+    description: >
+      Find recent recorded failures, warnings and slow results for an exact hostname in the selected project.
+      This reads existing results only. It does not run checks, include passing results,
+      establish complete health, compare regions or diagnose cause. Supply an explicit UTC window.
+      Requires select_project first. For details use result_detail. Read-only.
+    inputs:
+      type: object
+      additionalProperties: false
+      required: [hostname, from, to]
+      properties:
+        hostname:
+          type: string
+          minLength: 1
+          description: Exact hostname, with no path or wildcard.
+        from:
+          type: string
+          format: date-time
+          description: UTC observation window start, inclusive.
+        to:
+          type: string
+          format: date-time
+          description: UTC observation window end, exclusive.
+    x-apicontext-derived-inputs:
+      window:
+        name: timeWindow
+        args:
+          from: $inputs.from
+          to: $inputs.to
+    steps:
+      - stepId: listFailures
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: FAIL }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      - stepId: listWarnings
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: WARNING }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+      - stepId: listSlow
+        operationId: list-results
+        parameters:
+          - { name: from, in: query, value: $derived.window.from }
+          - { name: time, in: query, value: $derived.window.to }
+          - { name: result_category, in: query, value: SLOW }
+          - { name: limit, in: query, value: 100 }
+        x-apicontext-pagination:
+          itemsPointer: /results
+          nextCursorPointer: /meta/next_cursor
+          morePointer: /meta/more
+          cursorParameter: cursor
+          maxPages: 10
+          maxItems: 1000
+        successCriteria:
+          - condition: $statusCode == 200
+        outputs:
+          items: $response.body#/results
+
+    x-apicontext-transforms:
+      findings:
+        name: hostnameFindings
+        args:
+          hostname: $inputs.hostname
+          failures: $steps.listFailures.outputs.items
+          warnings: $steps.listWarnings.outputs.items
+          slow: $steps.listSlow.outputs.items
+          window: $derived.window
+    x-apicontext-lineage:
+      windowFrom: $derived.window.from
+      windowTo: $derived.window.to
+    x-apicontext-summary: "Recorded findings for the requested host from {$derived.window.from} to {$derived.window.to}."

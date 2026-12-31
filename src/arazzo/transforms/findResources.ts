@@ -67,17 +67,26 @@ export function findResources(args: Record<string, unknown>) {
   const q = filters.query?.toLowerCase();
   const url = normalizeUrl(filters.url);
   const ids = filters.ids ? new Set(filters.ids) : undefined;
-  const matches = all.filter(
-    (r) =>
-      (!filters.type || r.kind === filters.type) &&
-      (!ids || ids.has(r.id)) &&
-      (!q || r.name.toLowerCase().includes(q)) &&
-      (!url || normalizeUrl(r.url) === url || normalizeUrl(publicUrl(r.url)) === url) &&
-      (!filters.tag || r.tags.includes(filters.tag)),
-  );
+  const predicates: Record<string, (r: ResourceMatch) => boolean> = {};
+  if (filters.type) predicates.type = r => r.kind === filters.type;
+  if (ids) predicates.ids = r => ids.has(r.id);
+  if (q) predicates.query = r => r.name.toLowerCase().includes(q);
+  if (url) predicates.url = r => normalizeUrl(r.url) === url || normalizeUrl(publicUrl(r.url)) === url;
+  if (filters.tag) predicates.tag = r => r.tags.includes(filters.tag!);
+  const appliedFilters = Object.keys(predicates);
+  const matches = all.filter(r => appliedFilters.every(k => predicates[k](r)));
   matches.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 
+  // Only suggest a filter when removing it alone yields a match. Never broaden the request automatically.
+  const relax = matches.length ? undefined : appliedFilters.find(key =>
+    all.some(r => appliedFilters.every(k => k === key || predicates[k](r))),
+  );
   // Match on the stored URL, but never return its userinfo, query or fragment.
   const visible = matches.slice(0, limit).map((m) => (m.url === undefined ? m : { ...m, url: publicUrl(m.url) }));
-  return { total: matches.length, truncated: matches.length > limit, matches: visible };
+  return {
+    total: matches.length, truncated: matches.length > limit, matches: visible, appliedFilters,
+    ...(relax ? { nextStep: relax === "tag"
+      ? "Check the tag spelling and case. Retry without the tag to see matches."
+      : `Retry without the ${relax} filter to see matches.` } : {}),
+  };
 }
