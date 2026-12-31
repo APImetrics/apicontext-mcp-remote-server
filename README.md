@@ -293,7 +293,9 @@ Settings come from the environment (`src/config.ts`): `AUTH0_DOMAIN`, `AUTH0_CLI
 `API_BASE_URL`, `MCP_SERVER_HOST` (the canonical origin), optionally `MCP_SERVER_HOSTS` (every origin the server
 answers on, comma-separated; each gets its own issuer, metadata, `/mcp` resource and Auth0 callback, and logins and
 tokens stay on the origin that issued them; requests for any other host get 421), the secrets `AUTH0_CLIENT_SECRET` and `GRANT_ENCRYPTION_KEY` (32 bytes as hex,
-encrypts the stored Auth0 tokens), and optionally `SESSION_STORE` (`firestore`, or `memory` for local work),
+encrypts the stored Auth0 tokens), and optionally `WEB_APP_URL` (the origin of the web app that the `resultUrl` links
+from `run_and_collect`, `result_detail` and `recent_failures` open; defaults to the origin of `API_BASE_URL`),
+`SESSION_STORE` (`firestore`, or `memory` for local work),
 `FIRESTORE_DATABASE`, `PORT` and `TRUST_PROXY_HOPS`.
 
 What a grant stores: the user's identity and Auth0 tokens (encrypted), the scopes, and the selected project. Access

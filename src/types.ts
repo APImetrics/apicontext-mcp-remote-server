@@ -4,6 +4,8 @@ export interface Env {
   AUTH0_CLIENT_ID: string;
   AUTH0_AUDIENCE: string;
   API_BASE_URL: string;
+  /** Origin of the web app that Result links open. loadConfig defaults it to API_BASE_URL's origin. */
+  WEB_APP_URL?: string;
   /**
    * Canonical public origin of this server, e.g. https://mcp-qc.apimetrics.io. Records stored before the server
    * answered on more than one host carry no origin and belong to this one (src/auth/provider.ts).

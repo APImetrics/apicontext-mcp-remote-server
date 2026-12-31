@@ -33,6 +33,7 @@ const config = {
   AUTH0_CLIENT_SECRET: "csecret",
   AUTH0_AUDIENCE: "https://api.example",
   API_BASE_URL: "https://api.example",
+  WEB_APP_URL: "https://app.example",
   GRANT_ENCRYPTION_KEY: "ab".repeat(32),
   port: 0,
   store: "memory",
@@ -65,6 +66,11 @@ beforeAll(async () => {
     if (url.startsWith("https://api.example/")) {
       if (apiGate) await apiGate;
       expect((init!.headers as Record<string, string>).authorization).toBe("Bearer upstream-access");
+      if (url.startsWith("https://api.example/api/2/results/")) {
+        return new Response(JSON.stringify({ id: "r1", meta: { project_id: "p1", result: "OK", result_category: "PASS" } }), {
+          headers: { "content-type": "application/json" },
+        });
+      }
       return new Response(JSON.stringify({ projects: [{ access_level: "owner", project: { id: "p1", name: "Project One" } }] }), {
         headers: { "content-type": "application/json" },
       });
@@ -530,6 +536,10 @@ describe("OAuth 2.1 authorization server", () => {
 
     expect(await call(2, "whoami")).toMatchObject({ userId: "auth0|u1", email: "u1@example.com", project: null });
     expect(await call(3, "select_project", { projectId: "p1" })).toMatch(/Active project: Project One/);
+    // The session supplies the web app's origin and the selected project's name to the Result link.
+    const detail = await call(5, "result_detail", { resultId: "r1" });
+    expect(JSON.stringify(detail)).toContain("https://app.example/tests/result/r1/");
+    expect(JSON.stringify(detail)).toContain("Project One");
 
     // Arguments beyond MAX_TOOL_INPUT_ELEMENTS are refused before any schema sees them.
     const huge = await init(accessToken, { jsonrpc: "2.0", id: 30, method: "tools/call", params: { name: "find_monitoring_resources", arguments: { query: Array.from({ length: 6_000 }, () => "x") } } }, sessionId);

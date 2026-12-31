@@ -8,6 +8,9 @@ import manifestJson from "../generated/manifest.json";
 /** What workflow tools need from the session — nothing else. */
 export interface SessionContext {
   getProjectId(): string | undefined;
+  getProjectName?(): string | undefined;
+  /** Origin of the web app that Result links open. */
+  readonly webAppUrl?: string;
 }
 
 const manifest = manifestJson as unknown as Manifest;
@@ -33,6 +36,8 @@ export function registerWorkflowTools(server: McpServer, session: SessionContext
         const envelope = await executeWorkflow(wf, manifest.specVersion, args, invoker, {
           executionId: crypto.randomUUID(),
           projectId: session.getProjectId(),
+          projectName: session.getProjectName?.(),
+          webAppUrl: session.webAppUrl,
           now: () => new Date(),
           logger: { log: (event) => console.log(JSON.stringify(event)) },
         });

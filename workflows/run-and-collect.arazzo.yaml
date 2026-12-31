@@ -15,6 +15,7 @@ workflows:
       from one agent location) and wait for the result. Returns whether it
       passed, the result category (PASS, SLOW, WARNING or FAIL), the location
       that ran it and the result id. This starts a real run of the monitor.
+      Show the user resultUrl, the link that opens this result in the web app.
       Typically completes in 10–40 seconds and waits up to about 60; if it
       times out or fails with RETRY_LIMIT, call result_detail with the
       returned resultId to check later.

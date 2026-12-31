@@ -23,7 +23,8 @@ workflows:
       recent_failures, or to check a pending run_and_collect result later.
       Request/response bodies, headers and certificates are never returned,
       and query strings and embedded credentials are stripped from URLs.
-      Read-only. Requires
+      Show the user resultUrl, the link that opens this result in the web
+      app (url is the monitored endpoint, not that link). Read-only. Requires
       select_project first.
     inputs:
       type: object

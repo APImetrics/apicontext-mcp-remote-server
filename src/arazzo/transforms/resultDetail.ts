@@ -1,5 +1,6 @@
 import { REDACTED, redactPath, redactText } from "../redaction";
 import { TransformInputError } from "./errors";
+import { resultProject, resultUrl, type ResultContext } from "./resultLink";
 
 const MAX_MESSAGES = 20;
 const MAX_FATAL_MESSAGES = 5;
@@ -31,7 +32,7 @@ export type FailureReason =
  * Request/response bodies, headers and certificates are never passed through;
  * free-text messages and agent log lines are bounded and redacted.
  */
-export function summarizeResultDetail(args: Record<string, unknown>) {
+export function summarizeResultDetail(args: Record<string, unknown>, ctx: ResultContext = {}) {
   const { result } = args;
   if (!result || typeof result !== "object") throw new TransformInputError("summarizeResultDetail: `result` must be the get-result response");
   const r = result as Record<string, any>;
@@ -68,6 +69,8 @@ export function summarizeResultDetail(args: Record<string, unknown>) {
 
   return {
     resultId: typeof r.id === "string" ? r.id : null,
+    resultUrl: resultUrl(ctx, r.id),
+    ...resultProject(ctx, m.project_id),
     passed: category !== null ? category === "PASS" || category === "SLOW" : null,
     category,
     result: m.result && typeof m.result === "string" ? scrub(redactRelativePaths(m.result, urlHost)) : null,
