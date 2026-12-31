@@ -16,8 +16,11 @@ workflows:
       (monitor target), tag, type (api | www | mcp | workflow | schedule), or ids. Each match includes its
       id, the schedules it belongs to, and (for monitors) the workflows that
       include it. A monitor's schedules include those of its workflows, marked
-      with viaWorkflowId and viaWorkflowName. Use this to get the ids other
-      tools need. Read-only. Requires select_project first.
+      with viaWorkflowId and viaWorkflowName; being in a scheduled workflow does
+      not confirm that the monitor ran. If inheritedSchedulesTruncated is true,
+      some were left out and inheritedSchedulesTotal is the full count: look up
+      the monitor's workflow ids with type workflow to read them all. Use this to
+      get the ids other tools need. Read-only. Requires select_project first.
     inputs:
       type: object
       additionalProperties: false

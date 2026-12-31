@@ -19,7 +19,8 @@ export interface ResourceMatch {
   tags: string[];
   /**
    * Schedules this monitor or workflow is a target of. A monitor also lists the schedules of each workflow that
-   * includes it, marked with that workflow; a schedule reached both ways appears once per route.
+   * includes it, marked with that workflow; a schedule reached both ways appears once per route. This is
+   * membership only: it does not show that the monitor ran.
    */
   schedules: {
     id: string;
@@ -30,11 +31,18 @@ export interface ResourceMatch {
     viaWorkflowId?: string;
     viaWorkflowName?: string;
   }[];
+  /** Set only when some inherited schedules were left out: the true flag and the full count of inherited entries. */
+  inheritedSchedulesTruncated?: boolean;
+  inheritedSchedulesTotal?: number;
   /** Workflows that include this monitor (monitors only). */
   workflows?: { id: string; name: string }[];
   /** Target ids (schedules only). */
   targetIds?: string[];
 }
+
+/** Limits on inherited schedule entries across one whole response, so many large workflows cannot flood it. */
+const MAX_INHERITED_ENTRIES = 256;
+const MAX_INHERITED_BYTES = 32 * 1024;
 
 /**
  * Filter the inventory down to the resources an agent asked about, with the
@@ -58,8 +66,6 @@ export function findResources(args: Record<string, unknown>) {
       .filter((s) => s.targetIds.includes(id))
       .map((s) => ({ id: s.id, name: s.name, frequency: s.frequency, regions: s.regions, locations: s.locations }));
   const workflowsOf = (id: string) => workflows.filter((w) => w.callIds.includes(id)).map((w) => ({ id: w.id, name: w.name }));
-  const inheritedSchedulesOf = (id: string) =>
-    workflowsOf(id).flatMap((w) => schedulesOf(w.id).map((s) => ({ ...s, viaWorkflowId: w.id, viaWorkflowName: w.name })));
 
   const all: ResourceMatch[] = [
     ...monitors.map((m): ResourceMatch => ({
@@ -69,7 +75,7 @@ export function findResources(args: Record<string, unknown>) {
       url: m.url,
       method: m.method,
       tags: m.tags,
-      schedules: [...schedulesOf(m.id), ...inheritedSchedulesOf(m.id)],
+      schedules: schedulesOf(m.id),
       workflows: workflowsOf(m.id),
     })),
     ...workflows.map((w): ResourceMatch => ({ id: w.id, kind: "workflow", name: w.name, tags: w.tags, schedules: schedulesOf(w.id) })),
@@ -88,6 +94,50 @@ export function findResources(args: Record<string, unknown>) {
       (!filters.tag || r.tags.includes(filters.tag)),
   );
   matches.sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  addInheritedSchedules(matches.slice(0, limit), schedulesOf);
 
   return { total: matches.length, truncated: matches.length > limit, matches: matches.slice(0, limit) };
+}
+
+/**
+ * Add to each monitor the schedules of the workflows that include it. The limits are shared by taking one entry per
+ * monitor in turn, so a monitor in many workflows cannot leave the others looking unscheduled.
+ */
+function addInheritedSchedules(matches: ResourceMatch[], schedulesOf: (id: string) => ResourceMatch["schedules"]): void {
+  const byWorkflow = new Map<string, ResourceMatch["schedules"]>();
+  const inherited = matches.map((match) =>
+    (match.workflows ?? []).flatMap((w) => {
+      let entries = byWorkflow.get(w.id);
+      if (!entries) {
+        // Overlapping list pages can repeat a schedule.
+        const unique = new Map(schedulesOf(w.id).map((s) => [s.id, s]));
+        entries = [...unique.values()].map((s) => ({ ...s, viaWorkflowId: w.id, viaWorkflowName: w.name }));
+        byWorkflow.set(w.id, entries);
+      }
+      return entries;
+    }),
+  );
+
+  const taken = inherited.map(() => 0);
+  let entriesLeft = MAX_INHERITED_ENTRIES;
+  let bytesLeft = MAX_INHERITED_BYTES - 2; // the list's own brackets
+  const longest = inherited.reduce((n, entries) => Math.max(n, entries.length), 0);
+  fill: for (let turn = 0; turn < longest; turn++) {
+    for (const [i, entries] of inherited.entries()) {
+      if (turn >= entries.length) continue;
+      const bytes = Buffer.byteLength(JSON.stringify(entries[turn])) + 1;
+      if (!entriesLeft || bytes > bytesLeft) break fill;
+      entriesLeft--;
+      bytesLeft -= bytes;
+      taken[i]++;
+    }
+  }
+
+  matches.forEach((match, i) => {
+    match.schedules = [...match.schedules, ...inherited[i].slice(0, taken[i])];
+    if (taken[i] < inherited[i].length) {
+      match.inheritedSchedulesTruncated = true;
+      match.inheritedSchedulesTotal = inherited[i].length;
+    }
+  });
 }

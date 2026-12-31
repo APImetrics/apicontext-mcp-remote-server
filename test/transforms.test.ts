@@ -176,6 +176,67 @@ describe("findResources", () => {
     // The workflow's own entry is direct, and a monitor outside it inherits nothing.
     expect(find("w1", [schedule("s1", ["w1"])])).toEqual([entry("s1")]);
     expect(find("m2", [schedule("s1", ["w1"])])).toEqual([]);
+    // A schedule repeated by overlapping list pages is one route, not two.
+    expect(find("m1", [schedule("s1", ["w1"]), schedule("s1", ["w1"])])).toEqual([{ ...entry("s1"), ...via }]);
+  });
+
+  describe("with more inherited schedules than fit", () => {
+    const monitor = (id: string) => ({ id, meta: { monitor_type: "api", name: id, tags: [] } });
+    const flow = (id: string, call_ids: string[]) => ({ id, meta: { name: id }, workflow: { call_ids } });
+    const nightly = (id: string, target_ids: string[], locations: string[] = []) => ({
+      meta: { id, name: "Nightly" },
+      schedule: { frequency: 60, target_ids, regions: [], locations },
+    });
+    const times = <T>(n: number, make: (i: number) => T) => Array.from({ length: n }, (_, i) => make(i));
+    const inheritedOf = (m: { schedules: { viaWorkflowId?: string }[] }) => m.schedules.filter((s) => s.viaWorkflowId);
+
+    it("caps the entries, reports the full count, and keeps every direct schedule", () => {
+      const list = [...times(300, (i) => nightly(`s${i}`, ["w"])), ...times(300, (i) => nightly(`d${i}`, ["m"]))];
+      const input = { monitors: [monitor("m")], workflows: [flow("w", ["m"])], schedules: list };
+      const [m] = findResources({ ...input, filters: { ids: ["m"] } }).matches;
+      expect(inheritedOf(m).length).toBeGreaterThan(0);
+      expect(inheritedOf(m).length).toBeLessThanOrEqual(256);
+      expect(m.schedules.filter((s) => !s.viaWorkflowId)).toHaveLength(300);
+      expect(m).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 300 });
+      // The description's way to read the rest: the workflow lists all of its own schedules.
+      const [w] = findResources({ ...input, filters: { type: "workflow", ids: ["w"] } }).matches;
+      expect(w.schedules).toHaveLength(300);
+      expect(w).not.toHaveProperty("inheritedSchedulesTruncated");
+    });
+
+    it("stops at 256 entries when they are small", () => {
+      const input = { monitors: [monitor("m")], workflows: [flow("w", ["m"])], filters: { ids: ["m"] } };
+      const at = (n: number) => findResources({ ...input, schedules: times(n, (i) => ({ meta: { id: `${i}` }, schedule: { target_ids: ["w"] } })) }).matches[0];
+      expect(at(256).schedules).toHaveLength(256);
+      expect(at(256)).not.toHaveProperty("inheritedSchedulesTruncated");
+      expect(at(257).schedules).toHaveLength(256);
+      expect(at(257)).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 257 });
+    });
+
+    it("keeps them within 32 KB of UTF-8 across the response", () => {
+      const { matches } = findResources({
+        monitors: [monitor("m1"), monitor("m2")],
+        workflows: [flow("w", ["m1", "m2"])],
+        schedules: times(80, (i) => nightly(`${"界".repeat(100)}${i}`, ["w"])),
+        filters: { type: "api" },
+      });
+      const all = matches.flatMap(inheritedOf);
+      expect(all.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(JSON.stringify(all))).toBeLessThanOrEqual(32 * 1024);
+      expect(matches.map((m) => m.inheritedSchedulesTotal)).toEqual([80, 80]);
+    });
+
+    it("shares the limit so a busy monitor does not leave another looking unscheduled", () => {
+      const { matches } = findResources({
+        monitors: [monitor("a-busy"), monitor("b-quiet")],
+        workflows: [...times(100, (i) => flow(`w${i}`, ["a-busy"])), flow("last", ["b-quiet"])],
+        schedules: [...times(100, (i) => nightly(`s${i}`, times(100, (w) => `w${w}`))), nightly("only", ["last"])],
+        filters: { type: "api" },
+      });
+      expect(matches[0]).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 10_000 });
+      expect(matches[1].schedules).toMatchObject([{ id: "only", viaWorkflowId: "last" }]);
+      expect(matches[1]).not.toHaveProperty("inheritedSchedulesTruncated");
+    });
   });
 
   it("filters by type/tag/ids and truncates to limit", () => {
