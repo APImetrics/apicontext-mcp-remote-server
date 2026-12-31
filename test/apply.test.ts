@@ -166,6 +166,31 @@ describe("applyPlan", () => {
     expect(env.status).toBe("ok");
     expect((env.data as any).alreadyApplied).toBe(true);
     expect(api.mutations()).toHaveLength(before);
+    const ids = Object.fromEntries((env.data as any).skipped.map((s: any) => [s.actionId, s.resourceId]));
+    expect(ids).toEqual({
+      reuse_http_fr_fr_home: "call-1",
+      reuse_browser_fr_fr_home: "www-2",
+      reuse_http_fr_fr_plp: "call-3",
+      reuse_browser_fr_fr_plp: "www-4",
+      reuse_workflow_fr_fr: "wf-5",
+      reuse_schedule_http_fr_fr_http: "sch-6",
+      reuse_schedule_browser_fr_fr_browser: "sch-7",
+      reuse_schedule_workflow_fr_fr_workflow: "sch-8",
+    });
+  });
+
+  it("says nothing needs changing when an applied plan is re-run with its old hash, without mutating", async () => {
+    const api = new FakeApi();
+    const hash = await planHash(api);
+    expect((await apply(api, hash)).status).toBe("ok");
+    const before = api.mutations().length;
+    const env = await apply(api, hash);
+    expect(env.status).toBe("error");
+    expect(env.error).toMatchObject({
+      code: "PLAN_HASH_MISMATCH",
+      message: "Nothing to change: the desired state is already applied. Re-plan to get the current hash.",
+    });
+    expect(api.mutations()).toHaveLength(before);
   });
 
   it("refuses when the planHash no longer matches, without mutating", async () => {
@@ -175,7 +200,28 @@ describe("applyPlan", () => {
     const env = await apply(api, hash);
     expect(env.status).toBe("error");
     expect(env.error?.code).toBe("PLAN_HASH_MISMATCH");
+    expect(env.error?.message).toMatch(/^The live plan hash is .+ The inventory or desired state changed since the plan was reviewed; run brand_market_monitoring_setup again and review the new plan\.$/);
     expect(api.mutations()).toEqual([]);
+  });
+
+  it("keeps the changed-plan message when a stale hash meets a blocked plan or a pending update", async () => {
+    const changed = { code: "PLAN_HASH_MISMATCH", message: expect.stringMatching(/^The live plan hash is /) };
+    const api = new FakeApi();
+    const hash = await planHash(api);
+    await apply(api, hash);
+    const before = api.mutations().length;
+
+    // A second monitor with the same name is a conflict: nothing to create or update, but not applied either.
+    api.monitors.set("twin", { ...api.monitors.get("call-1"), id: "twin" });
+    const blocked = await apply(api, hash);
+    expect(blocked.data.planStatus).toBe("blocked");
+    expect(blocked.error).toMatchObject(changed);
+    api.monitors.delete("twin");
+
+    api.monitors.get("call-1").meta.tags = [];
+    const drifted = await apply(api, hash);
+    expect(drifted.error).toMatchObject(changed);
+    expect(api.mutations()).toHaveLength(before);
   });
 
   it("refuses a blocked plan", async () => {
