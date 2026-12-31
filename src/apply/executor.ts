@@ -131,12 +131,17 @@ export async function applyPlan(
   }
   const plan = planEnv.data.configurationPlan as ConfigurationPlan;
   const base = { planStatus: plan.status };
+  const actionable = plan.actions.filter((a) => a.disposition === "create" || a.disposition === "update");
 
   // 2. Gates.
   if (plan.planHash !== opts.planHash) {
+    // A successful apply changes the inventory the hash covers, so its own hash is stale on a re-run.
+    const nothingToDo = plan.status !== "blocked" && actionable.length === 0;
     return envelope("error", base, "Refused: the plan no longer matches the reviewed planHash.", {
       code: "PLAN_HASH_MISMATCH",
-      message: `The live plan hash is ${plan.planHash.slice(0, 12)}…, not ${opts.planHash.slice(0, 12)}…. The inventory or desired state changed since the plan was reviewed; run brand_market_monitoring_setup again and review the new plan.`,
+      message: nothingToDo
+        ? "Nothing to change: the desired state is already applied. Re-plan to get the current hash."
+        : `The live plan hash is ${plan.planHash.slice(0, 12)}…, not ${opts.planHash.slice(0, 12)}…. The inventory or desired state changed since the plan was reviewed; run brand_market_monitoring_setup again and review the new plan.`,
     });
   }
   if (plan.status === "blocked") {
@@ -145,7 +150,6 @@ export async function applyPlan(
       message: `The plan has ${plan.conflicts.length} conflict(s) and cannot be applied safely: ${plan.conflicts.map((c) => c.code).join(", ")}.`,
     });
   }
-  const actionable = plan.actions.filter((a) => a.disposition === "create" || a.disposition === "update");
   const updates = actionable.filter((a) => a.disposition === "update");
   if (updates.length && !opts.applyUpdates) {
     return envelope("error", base, "Refused: the plan contains updates to existing resources.", {
@@ -155,7 +159,7 @@ export async function applyPlan(
   }
   const skipped = plan.actions
     .filter((a) => a.disposition === "reuse")
-    .map((a) => ({ actionId: a.actionId, disposition: a.disposition, reason: "already matches" }));
+    .map((a) => ({ actionId: a.actionId, disposition: a.disposition, reason: "already matches", resourceId: existingId(a) }));
   const executionOrder = actionable.map((a) => ({
     actionId: a.actionId,
     disposition: a.disposition,
@@ -326,6 +330,11 @@ export async function applyPlan(
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+
+/** The id of the existing resource a `reuse` action matched: its read-back path parameter is that literal id. */
+function existingId(action: PlanAction): string | undefined {
+  return asString(Object.values(action.verification?.pathParameters ?? {})[0]);
+}
 
 function isActionRef(v: unknown): v is ActionRef {
   return Boolean(v && typeof v === "object" && "$actionRef" in v && "pointer" in v);
