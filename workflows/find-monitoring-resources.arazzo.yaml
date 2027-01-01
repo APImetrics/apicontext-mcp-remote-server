@@ -15,8 +15,15 @@ workflows:
       inventory. Give at least one filter: query (name substring), url
       (monitor target), tag, type (api | www | mcp | workflow | schedule), or ids. Each match includes its
       id, the schedules it belongs to, and (for monitors) the workflows that
-      include it. Use this to get the ids other tools need. Read-only.
-      Requires select_project first.
+      include it. A monitor's schedules include those of its workflows, marked
+      with viaWorkflowId and viaWorkflowName; being in a scheduled workflow does
+      not confirm that the monitor ran. If inheritedSchedulesTruncated is true,
+      some were left out and inheritedSchedulesTotal is the full count: first
+      look up that monitor alone with ids; if inheritedSchedulesTruncated is
+      still true, look up its workflow ids with type workflow, one id per call,
+      to read them; a very long list is still complete only in structured
+      content, because the text result is cut off. Use this to get the ids other
+      tools need. Read-only. Requires select_project first.
     inputs:
       type: object
       additionalProperties: false
