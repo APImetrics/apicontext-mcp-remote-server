@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildRegionalEvidence, normalizePerformanceGroups } from "../src/arazzo/transforms/performance";
 import { inventorySummary } from "../src/arazzo/transforms/inventorySummary";
 import { toZod } from "../src/mcp/schema";
@@ -195,25 +195,46 @@ describe("findResources", () => {
       const input = { monitors: [monitor("m")], workflows: [flow("w", ["m"])], schedules: list };
       const [m] = findResources({ ...input, filters: { ids: ["m"] } }).matches;
       expect(inheritedOf(m).length).toBeGreaterThan(0);
-      expect(inheritedOf(m).length).toBeLessThanOrEqual(256);
+      expect(inheritedOf(m).length).toBeLessThanOrEqual(48);
       expect(m.schedules.filter((s) => !s.viaWorkflowId)).toHaveLength(300);
       expect(m).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 300 });
+      // The flags come before the long list, so cut-off text keeps them.
+      const keys = Object.keys(m);
+      expect(keys.indexOf("inheritedSchedulesTruncated")).toBeLessThan(keys.indexOf("schedules"));
+      expect(keys.indexOf("inheritedSchedulesTotal")).toBeLessThan(keys.indexOf("schedules"));
+      expect(keys.indexOf("inheritedSchedulesTruncated")).toBeLessThan(keys.indexOf("workflows"));
+      expect(keys.indexOf("inheritedSchedulesTotal")).toBeLessThan(keys.indexOf("workflows"));
+      expect(keys.indexOf("workflows")).toBeLessThan(keys.indexOf("schedules"));
+      expect(m.workflows).toEqual([{ id: "w", name: "w" }]);
       // The description's way to read the rest: the workflow lists all of its own schedules.
       const [w] = findResources({ ...input, filters: { type: "workflow", ids: ["w"] } }).matches;
       expect(w.schedules).toHaveLength(300);
       expect(w).not.toHaveProperty("inheritedSchedulesTruncated");
     });
 
-    it("stops at 256 entries when they are small", () => {
-      const input = { monitors: [monitor("m")], workflows: [flow("w", ["m"])], filters: { ids: ["m"] } };
-      const at = (n: number) => findResources({ ...input, schedules: times(n, (i) => ({ meta: { id: `${i}` }, schedule: { target_ids: ["w"] } })) }).matches[0];
-      expect(at(256).schedules).toHaveLength(256);
-      expect(at(256)).not.toHaveProperty("inheritedSchedulesTruncated");
-      expect(at(257).schedules).toHaveLength(256);
-      expect(at(257)).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 257 });
+    it("puts workflows before schedules when every inherited entry fits", () => {
+      const [m] = findResources({
+        monitors: [monitor("m")],
+        workflows: [flow("w", ["m"])],
+        schedules: [...times(300, (i) => nightly(`d${i}`, ["m"])), nightly("s", ["w"])],
+        filters: { ids: ["m"] },
+      }).matches;
+      expect(inheritedOf(m)).toHaveLength(1);
+      expect(m).not.toHaveProperty("inheritedSchedulesTruncated");
+      expect(m).not.toHaveProperty("inheritedSchedulesTotal");
+      const keys = Object.keys(m);
+      expect(keys.indexOf("workflows")).toBeLessThan(keys.indexOf("schedules"));
     });
 
-    it("keeps them within 32 KB of UTF-8 across the response", () => {
+    it("keeps at most 48 entries when they are small", () => {
+      const input = { monitors: [monitor("m")], workflows: [flow("w", ["m"])], filters: { ids: ["m"] } };
+      const at = (n: number) => findResources({ ...input, schedules: times(n, (i) => ({ meta: { id: `${i}` }, schedule: { target_ids: ["w"] } })) }).matches[0];
+      expect(at(48).schedules.length).toBeLessThanOrEqual(48);
+      expect(at(49).schedules.length).toBeLessThanOrEqual(48);
+      expect(at(49)).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 49 });
+    });
+
+    it("keeps them within 8 KB of UTF-8 across the response", () => {
       const { matches } = findResources({
         monitors: [monitor("m1"), monitor("m2")],
         workflows: [flow("w", ["m1", "m2"])],
@@ -222,8 +243,130 @@ describe("findResources", () => {
       });
       const all = matches.flatMap(inheritedOf);
       expect(all.length).toBeGreaterThan(0);
-      expect(Buffer.byteLength(JSON.stringify(all))).toBeLessThanOrEqual(32 * 1024);
+      expect(Buffer.byteLength(JSON.stringify(all))).toBeLessThanOrEqual(8 * 1024);
       expect(matches.map((m) => m.inheritedSchedulesTotal)).toEqual([80, 80]);
+    });
+
+    it("leaves room for every match in the text result", () => {
+      const ids = times(20, (i) => `monitor-${i}`);
+      const found = findResources({
+        monitors: ids.map(monitor),
+        workflows: [flow("w", ids)],
+        schedules: times(13, (i) => nightly(`schedule-${i}`, ["w"], times(12, () => "us-west-2"))),
+        filters: { type: "api" },
+      });
+      expect(found.matches).toHaveLength(20);
+      // Not every monitor gets an entry at this size, and each one left short says so.
+      expect(found.matches.some((m) => inheritedOf(m).length > 0)).toBe(true);
+      expect(found.matches.every((m) => m.inheritedSchedulesTruncated)).toBe(true);
+      expect(JSON.stringify({ results: found }, null, 2).length).toBeLessThan(20_000);
+    });
+
+    it("gives inherited entries only the room the rest of the response leaves", () => {
+      const ids = times(30, (i) => `monitor-${i}`);
+      const found = findResources({
+        monitors: ids.map((id) => ({ ...monitor(id), request: { url: `https://example.com/${id}` } })),
+        workflows: [flow("w", ids)],
+        schedules: [nightly("direct", ids), ...times(5, (i) => nightly(`schedule-${i}`, ["w"]))],
+        filters: { type: "api", limit: 30 },
+      });
+      expect(found.matches).toHaveLength(30);
+      expect(found.matches.every((m) => m.schedules.some((s) => s.id === "direct" && !s.viaWorkflowId))).toBe(true);
+      expect(found.matches.some((m) => inheritedOf(m).length > 0)).toBe(true);
+      expect(JSON.stringify({ results: found }, null, 2).length).toBeLessThan(20_000);
+    });
+
+    it("gives several matches only the room left, and a single match its entries even past the cut-off", () => {
+      const find = (ids: string[], urlLength: number) =>
+        findResources({
+          monitors: ids.map((id, i) => ({ ...monitor(id), request: { url: `https://example.com/${i ? id : "x".repeat(urlLength)}` } })),
+          workflows: [flow("w", ids)],
+          schedules: [nightly("s", ["w"])],
+          filters: { type: "api" },
+        }).matches;
+      // Nearly full, then already past the cut-off.
+      for (const urlLength of [19_000, 30_000]) {
+        const matches = find(["a", "b"], urlLength);
+        expect(matches.flatMap(inheritedOf)).toEqual([]);
+        expect(matches.map((m) => m.inheritedSchedulesTotal)).toEqual([1, 1]);
+      }
+      expect(inheritedOf(find(["a"], 30_000)[0])).toHaveLength(1);
+    });
+
+    it("counts the room left in the text result in characters, not bytes", () => {
+      const found = findResources({
+        monitors: [{ ...monitor("a"), request: { url: `https://example.com/${"x".repeat(17_500)}` } }, monitor("b")],
+        workflows: [flow("w", ["a", "b"])],
+        schedules: [nightly("界".repeat(400), ["w"])],
+        filters: { type: "api" },
+      });
+      // Both entries fit the characters left, though their UTF-8 bytes would not.
+      expect(found.matches.map((m) => inheritedOf(m).length)).toEqual([1, 1]);
+      expect(Buffer.byteLength(JSON.stringify(found.matches.flatMap(inheritedOf)))).toBeGreaterThan(20_000 - 17_500 - 220);
+      expect(JSON.stringify({ results: found }, null, 2).length).toBeLessThan(20_000);
+    });
+
+    it("takes a monitor's inherited entries from each of its workflows in turn", () => {
+      const [m] = findResources({
+        monitors: [monitor("m")],
+        workflows: [flow("busy", ["m"]), flow("quiet", ["m"])],
+        schedules: [...times(100, (i) => nightly(`s${i}`, ["busy"])), nightly("only", ["quiet"])],
+        filters: { ids: ["m"] },
+      }).matches;
+      expect(inheritedOf(m).slice(0, 2)).toMatchObject([{ viaWorkflowId: "busy" }, { viaWorkflowId: "quiet" }]);
+      expect(m.inheritedSchedulesTotal).toBe(101);
+    });
+
+    it("skips only an entry that is too big, not the ones after it", () => {
+      const { matches } = findResources({
+        monitors: [monitor("a"), monitor("b")],
+        workflows: [flow("wa", ["a"]), flow("wb", ["b"])],
+        schedules: [nightly("huge", ["wa"], ["x".repeat(40_000)]), nightly("later", ["wa"]), nightly("other", ["wb"])],
+        filters: { type: "api" },
+      });
+      expect(matches[0].schedules).toMatchObject([{ id: "later" }]);
+      expect(matches[0]).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 2 });
+      expect(matches[1].schedules).toMatchObject([{ id: "other" }]);
+      expect(matches[1]).not.toHaveProperty("inheritedSchedulesTruncated");
+    });
+
+    it("stops serializing entries once no more can fit", () => {
+      const empty = { id: "big", name: "Nightly", frequency: 60, regions: [], locations: [""], viaWorkflowId: "w", viaWorkflowName: "w" };
+      // One location long enough to leave 150 bytes: more than a compact entry takes, less than a printed one.
+      const printed = JSON.stringify(empty, null, 2);
+      const filler = "x".repeat(8 * 1024 - 2 - 150 - (Buffer.byteLength(printed) + 10 * printed.split("\n").length + 2));
+      const list = [nightly("big", ["w"], [filler]), ...times(100, (i) => nightly(`s${i}`, ["w"]))];
+      const stringify = vi.spyOn(JSON, "stringify");
+      const [m] = findResources({ monitors: [monitor("m")], workflows: [flow("w", ["m"])], schedules: list, filters: { ids: ["m"] } }).matches;
+      const calls = stringify.mock.calls.length;
+      stringify.mockRestore();
+      // One call sizes the rest of the response and one sizes the entry that fits.
+      expect(calls).toBe(2);
+      expect(m.schedules).toMatchObject([{ id: "big" }]);
+      expect(m).toMatchObject({ inheritedSchedulesTruncated: true, inheritedSchedulesTotal: 101 });
+    });
+
+    it("serializes an entry shared by several monitors only once", () => {
+      const list = times(5, (i) => nightly(`s${i}`, ["w"], ["x".repeat(40_000)]));
+      const input = { monitors: [monitor("a"), monitor("b"), monitor("c")], workflows: [flow("w", ["a", "b", "c"])], schedules: list };
+      const stringify = vi.spyOn(JSON, "stringify");
+      const { matches } = findResources({ ...input, filters: { type: "api" } });
+      const calls = stringify.mock.calls.length;
+      stringify.mockRestore();
+      // One call for the rest of the response, then one per entry.
+      expect(calls).toBe(6);
+      expect(matches.map((m) => m.inheritedSchedulesTotal)).toEqual([5, 5, 5]);
+    });
+
+    it("counts a workflow repeated by overlapping list pages once", () => {
+      const [m] = findResources({
+        monitors: [monitor("m")],
+        workflows: [flow("w", ["m"]), flow("w", ["m"])],
+        schedules: times(25, (i) => nightly(`s${i}`, ["w"])),
+        filters: { ids: ["m"] },
+      }).matches;
+      expect(m.schedules).toHaveLength(25);
+      expect(m).not.toHaveProperty("inheritedSchedulesTruncated");
     });
 
     it("shares the limit so a busy monitor does not leave another looking unscheduled", () => {

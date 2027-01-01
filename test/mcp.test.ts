@@ -265,6 +265,14 @@ describe("MCP surface", () => {
     expect(env.lineage.sourceIds).toEqual({ monitorId: "m1", resultId: "r1" });
   }, 15_000);
 
+  it("find_monitoring_resources says where a long list is complete", async () => {
+    const client = await connect("p1", fakeApi());
+    const { tools } = await client.listTools();
+    const { description } = tools.find((t) => t.name === "find_monitoring_resources")!;
+    expect(description).toMatch(/complete only in structured content/);
+    expect(description).toMatch(/first\s+look\s+up\s+that\s+monitor\s+alone\s+with\s+ids/);
+  });
+
   it("find_monitoring_resources returns ids with membership and refuses an empty filter", async () => {
     const client = await connect("p1", fakeApi());
     const res = await client.callTool({ name: "find_monitoring_resources", arguments: { query: "checkout" } });
